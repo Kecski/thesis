@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 import tomllib
 import numpy as np
-
+from datetime import datetime
 
 # Loading parameters from the snakemake config file
 configfile: "configs/config_snakemake.yml"
@@ -16,17 +16,38 @@ seed = config.get("seed", 42)
 n_sims = config.get("n_sims", 1)
 simulation_length = config.get("simulation_length", 1.0)
 sequencing_delay = config.get("sequencing_delay", 0)
-
 tree_distance_prefix = config.get("tree_distance_prefix", "out")
 
+# Loading the parameter for the start date of the simulated epidemic
+with open(f"{base_configs_dir}/config_sequence_mutation.toml", "rb") as f:
+    config_sequence_mutation = tomllib.load(f)
+start_date = config_sequence_mutation.get("start_date", 2002.0)
+
+# Loading the parameter for number of sections for beast to estimate
+num_sections = 10
+
 # Loading other necessary parameters from the remaster config file
-with open("configs/config_remaster_xml.toml", "rb") as f:
+with open(f"{base_configs_dir}/config_remaster_xml.toml", "rb") as f:
     config_remaster = tomllib.load(f)
 real_Re = np.array(config_remaster["birth_rate"]) / (np.array(config_remaster["death_rate"]) + np.array(config_remaster["sampling_rate"]))
-real_Re = np.flip(real_Re) # The values have to be in reverse order as beast looks at time the opposite way, going back towards the origin
+#real_Re = np.flip(real_Re) # The values have to be in reverse order as beast looks at time the opposite way, going back towards the origin
+# real_change_times = list(map(str, [simulation_length - x for x in config_remaster["change_times_birth"]])) # As beast looks at the time backwards we need to calculate how much time ago did a change happen
+real_change_times = [simulation_length - x for x in config_remaster["change_times_birth"]] # As beast looks at the time backwards we need to calculate how much time ago did a change happen
+#real_change_times = real_change_times[::-1] # The same way as with Re, we need to reverse the order
 
-real_change_times = list(map(str, [simulation_length - x for x in config_remaster["change_times_birth"]])) # As beast looks at the time backwards we need to calculate how much time ago did a change happen
-real_change_times = real_change_times[::-1] # The same way as with Re, we need to reverse the order
+times = np.linspace(0, simulation_length, num_sections+1)[1:]
+
+def averaged_R(times, R_values, change_times, t0=0.0, decimals=3):
+    seg_edges = np.array([t0] + list(change_times) + [np.inf])
+    seg_start, seg_end = seg_edges[:-1], seg_edges[1:]
+    R = np.asarray(R_values)
+
+    interval_edges = np.concatenate(([t0], times))
+    result = []
+    for a, b in zip(interval_edges[:-1], interval_edges[1:]):
+        overlap = np.clip(np.minimum(b, seg_end) - np.maximum(a, seg_start), 0, None)
+        result.append(round(float(np.dot(overlap, R) / (b - a)), decimals))
+    return result
 
 RENV_DIR = os.path.abspath(os.path.join(workflow.basedir, ".."))
 
@@ -173,7 +194,7 @@ rule get_tree_sizes:
 rule mutate_sequences:
     input:
         script = "sequence_mutation.py",
-        config = "configs/config_sequence_mutation.toml",
+        config = f"{base_configs_dir}/config_sequence_mutation.toml",
         tree_file = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.sampled.trees",
         root_sequence_file = sequence_mutation_root_sequence_file
     output:
@@ -201,7 +222,7 @@ rule mutate_sequences:
 rule simulate_wastewater_data:
     input:
         script = "wastewater_data.py",
-        config = "configs/config_wastewater_data.toml",
+        config = f"{base_configs_dir}/config_wastewater_data.toml",
         tree_file = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.full.trees"
     output:
         measurements = f"{data_dir}/wastewater/tree_{{tree_id}}/measurements.csv",
@@ -232,7 +253,7 @@ rule simulate_wastewater_data:
 rule run_episewer:
     input:
         script = "episewer.R",
-        config = "configs/config_episewer.yml",
+        config = f"{base_configs_dir}/config_episewer.yml",
         wastewater_measurements = f"{data_dir}/wastewater/tree_{{tree_id}}/measurements.csv",
         wastewater_flows = f"{data_dir}/wastewater/tree_{{tree_id}}/flows.csv"
     output:
@@ -254,11 +275,56 @@ rule run_episewer:
             --sequencing-delay {params.sequencing_delay}
         """
 
+rule make_csvs:
+    input:
+        script = "make_summary_csv.py",
+        remaster_config = f"{base_configs_dir}/config_remaster_xml.toml",
+        episewer_config = f"{base_configs_dir}/config_episewer.yml"
+    output:
+        true_values_summary = f"{data_dir}/wastewater/tree_{{tree_id}}/true_values_summary.csv",
+        base_summary = f"{data_dir}/wastewater/tree_{{tree_id}}/base_summary.csv"
+    params:
+        start_date = start_date,
+        sim_length = simulation_length,
+        num_sections = num_sections,
+        variable = "R",
+
+        means_true_values = " ".join(list(map(str, averaged_R(times, real_Re, real_change_times)))),
+        sds_true_values = " ".join(["0.05" for _ in range(num_sections)]),
+        means_base = " ".join(["1" for _ in range(num_sections)]),
+        sds_base = " ".join(["1" for _ in range(num_sections)])
+    threads: 1
+    resources:
+        runtime = 10,
+        mem_mb_per_cpu = 1000
+    shell:
+        """
+        uv run {input.script} \
+            --start-date {params.start_date} \
+            --simulation-length {params.sim_length} \
+            --num-sections {params.num_sections} \
+            --means {params.means_true_values} \
+            --sds {params.sds_true_values} \
+            --variable {params.variable} \
+            --output {output.true_values_summary}
+        
+        uv run {input.script} \
+            --start-date {params.start_date} \
+            --simulation-length {params.sim_length} \
+            --num-sections {params.num_sections} \
+            --means {params.means_base} \
+            --sds {params.sds_base} \
+            --variable {params.variable} \
+            --output {output.base_summary}
+        """
+
 rule make_beast_configs:
     input:
-        script = "make_beast_configs.py",
-        config = "configs/config_beast_xml_template.toml",
-        summaries = f"{data_dir}/wastewater/tree_{{tree_id}}/episewer_summary.csv"
+        script = "make_beast_config.py",
+        config = f"{base_configs_dir}/config_beast_xml_template.toml",
+        summaries_episewer = f"{data_dir}/wastewater/tree_{{tree_id}}/episewer_summary.csv",
+        summaries_true_values = f"{data_dir}/wastewater/tree_{{tree_id}}/true_values_summary.csv",
+        summaries_base = f"{data_dir}/wastewater/tree_{{tree_id}}/base_summary.csv"
     output:
         configs = expand(f"{data_dir}/configs/tree_{{{{tree_id}}}}/config_beast_xml_{{config_type}}.toml", config_type=CONFIG_TYPES)
         # config_base = "configs/{tree_id}/config_beast_xml_base.toml",
@@ -266,14 +332,15 @@ rule make_beast_configs:
         # config_whole = "configs/{tree_id}/config_beast_xml_whole_period.toml"
         # config_true_values = "configs/{tree_id}/"
     params:
-        input_dir_csv = f"{data_dir}/wastewater",
-        output_dir = f"{data_dir}/configs",
+        output_dir = f"{data_dir}/configs/tree_{{tree_id}}",
+        name_base = "config_beast_xml_base.toml",
+        name_sections = "config_beast_xml_sections.toml",
+        name_whole_period = "config_beast_xml_whole_period.toml",
+        name_true_values = "config_beast_xml_true_values.toml",
+
         simulation_length = simulation_length,
-        output_name_base = "config_beast_xml_base.toml",
-        output_name_manual = "config_beast_xml_true_values.toml",
-        real_Re_str = " ".join(real_Re.astype(str)),
-        real_change_times_str = " ".join(real_change_times) if real_change_times else -1,
-        sigmas = " ".join(["0.05"] * len(real_Re))
+        variable = "R",
+        delta = 73
     group: "beast setup"
     threads: 1
     resources:
@@ -282,23 +349,96 @@ rule make_beast_configs:
     shell:
         """
         uv run {input.script} \
-            --input_dir {params.input_dir_csv} \
-            --tree_id {wildcards.tree_id} \
-            --output_dir {params.output_dir} \
+            --input-csv {input.summaries_base} \
+            --output-dir {params.output_dir} \
+            --output_name {params.name_base} \
+            --variable {params.variable} \
+            --sections sections \
+            --become-uninfectious-rate {params.delta} \
             --config {input.config} \
-            --simulation_length {params.simulation_length} \
+            --simulation-length {params.simulation_length} \
             --reverse-sections
-        
-        cp configs/config_beast_xml_template.toml {params.output_dir}/tree_{wildcards.tree_id}/{params.output_name_base}
 
         uv run {input.script} \
-            --output_dir {params.output_dir}/tree_{wildcards.tree_id} \
-            --output_name {params.output_name_manual} \
+            --input-csv {input.summaries_episewer} \
+            --output-dir {params.output_dir} \
+            --output_name {params.name_sections} \
+            --variable {params.variable} \
+            --sections sections \
+            --become-uninfectious-rate {params.delta} \
             --config {input.config} \
-            --re-means {params.real_Re_str} \
-            --re-sigmas {params.sigmas} \
-            --re-change-times {params.real_change_times_str}
+            --simulation-length {params.simulation_length} \
+            --reverse-sections
+
+        uv run {input.script} \
+            --input-csv {input.summaries_episewer} \
+            --output-dir {params.output_dir} \
+            --output_name {params.name_whole_period} \
+            --variable {params.variable} \
+            --sections whole_period \
+            --become-uninfectious-rate {params.delta} \
+            --config {input.config} \
+            --simulation-length {params.simulation_length} \
+            --reverse-sections
+
+        uv run {input.script} \
+            --input-csv {input.summaries_true_values} \
+            --output-dir {params.output_dir} \
+            --output_name {params.name_true_values} \
+            --variable {params.variable} \
+            --sections sections \
+            --become-uninfectious-rate {params.delta} \
+            --config {input.config} \
+            --simulation-length {params.simulation_length} \
+            --reverse-sections
         """
+
+# OLD VERSION!!!!
+# rule make_beast_configs:
+#     input:
+#         script = "make_beast_configs.py",
+#         config = f"{base_configs_dir}/config_beast_xml_template.toml",
+#         summaries = f"{data_dir}/wastewater/tree_{{tree_id}}/episewer_summary.csv"
+#     output:
+#         configs = expand(f"{data_dir}/configs/tree_{{{{tree_id}}}}/config_beast_xml_{{config_type}}.toml", config_type=CONFIG_TYPES)
+#         # config_base = "configs/{tree_id}/config_beast_xml_base.toml",
+#         # config_sections = "configs/{tree_id}/config_beast_xml_sections.toml",
+#         # config_whole = "configs/{tree_id}/config_beast_xml_whole_period.toml"
+#         # config_true_values = "configs/{tree_id}/"
+#     params:
+#         input_dir_csv = f"{data_dir}/wastewater",
+#         output_dir = f"{data_dir}/configs",
+#         simulation_length = simulation_length,
+#         output_name_base = "config_beast_xml_base.toml",
+#         output_name_manual = "config_beast_xml_true_values.toml",
+#         real_Re_str = " ".join(real_Re.astype(str)),
+#         real_change_times_str = " ".join(real_change_times) if real_change_times else -1,
+#         sigmas = " ".join(["0.05"] * len(real_Re))
+#     group: "beast setup"
+#     threads: 1
+#     resources:
+#         runtime = 10,
+#         mem_mb_per_cpu = 1000
+#     shell:
+#         """
+#         uv run {input.script} \
+#             --input_dir {params.input_dir_csv} \
+#             --tree_id {wildcards.tree_id} \
+#             --output_dir {params.output_dir} \
+#             --config {input.config} \
+#             --simulation_length {params.simulation_length} \
+#             --reverse-sections
+        
+#         cp configs/config_beast_xml_template.toml {params.output_dir}/tree_{wildcards.tree_id}/{params.output_name_base}
+
+#         uv run {input.script} \
+#             --output_dir {params.output_dir}/tree_{wildcards.tree_id} \
+#             --output_name {params.output_name_manual} \
+#             --config {input.config} \
+#             --re-means {params.real_Re_str} \
+#             --re-sigmas {params.sigmas} \
+#             --re-change-times {params.real_change_times_str}
+#         """
             # --reverse-sections is not necessary as we already inversed the Rts and change times earlier. Also, it is also implemented for reading values from csv, not for manual parameters
 
 # uv run make_beast_configs.py \
@@ -333,57 +473,6 @@ rule make_beast_xml:
             --template {input.template}
         """
 
-# IN DEVELOPMENT: It is not working properly for some reason
-#
-# rule make_beast_xml:
-#     input:
-#         script_no_change_times = "make_beast_xml.py",
-#         script_change_times = "make_beast_xml_with_change_times.py",
-#         sequences = f"{data_dir}/simulated_sequences/tree_{{tree_id}}/sequences.fasta",
-
-#         configs = expand(f"{data_dir}/configs/tree_{{{{tree_id}}}}/config_beast_xml_{{config_type}}.toml", config_type=CONFIG_TYPES),
-
-#         template_no_change_times = "templates/beast_xmls/template_uniform_sp_prior.xml",
-#         template_change_times = "templates/beast_xmls/template_uniform_sp_prior_and_estimated_time_changes.xml"
-#     output:
-#         output_file = expand(f"{data_dir}/beast_reconstructions/tree_{{{{tree_id}}}}/{{config_type}}.xml", config_type=CONFIG_TYPES)
-#     params:
-#         config_base = f"{data_dir}/configs/tree_{{tree_id}}/config_beast_xml_base.toml",
-#         config_sections = f"{data_dir}/configs/tree_{{tree_id}}/config_beast_xml_sections.toml",
-#         config_whole_period = f"{data_dir}/configs/tree_{{tree_id}}/config_beast_xml_whole_period.toml",
-#         config_true_values = f"{data_dir}/configs/tree_{{tree_id}}/config_beast_xml_true_values.toml",
-
-#         output_base = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/base.xml",
-#         output_sections = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/sections.xml",
-#         output_whole_period = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/whole_period.xml",
-#         output_true_values = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/true_values.xml"
-#     group: "beast setup"
-#     threads: 1
-#     resources:
-#         runtime = 10,
-#         mem_mb_per_cpu = 1000
-#     shell:
-#         """
-#         uv run {input.script_no_change_times} {params.config_base} \
-#             --fasta {input.sequences} \
-#             -o {params.output_base} \
-#             --template {input.template_no_change_times}
-
-#         uv run {input.script_no_change_times} {params.config_whole_period} \
-#             --fasta {input.sequences} \
-#             -o {params.output_whole_period} \
-#             --template {input.template_no_change_times}
-
-#         uv run {input.script_change_times} {params.config_sections} \
-#             --fasta {input.sequences} \
-#             -o {params.output_sections} \
-#             --template {input.template_change_times}
-        
-#         uv run {input.script_change_times} {params.config_true_values} \
-#             --fasta {input.sequences} \
-#             -o {params.output_true_values} \
-#             --template {input.template_change_times}
-#         """
 
 rule run_beast:
     input:
@@ -476,8 +565,8 @@ rule calculate_tree_distances:
         prefix = tree_distance_prefix
     threads: 1
     resources:
-        runtime = 10,
-        mem_mb_per_cpu = 1000
+        runtime = lambda wildcards, attempt: 10 * attempt,
+        mem_mb_per_cpu = lambda wildcards, attempt: 1000 + 5000 * (attempt-1)
     shell:
         """
         uv run tree_distances.py {input.ground_truth_tree} {input.mcc_trees} \

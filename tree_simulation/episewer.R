@@ -231,9 +231,9 @@ ww_result <- EpiSewer(
 # ---- outputs ----------------------------------------------------------------
 # saveRDS(ww_result, file.path(tree_dir, "episewer_result.rds"))
 
-ggsave(file.path(tree_dir, "episewer_R_estimate.png"), plot_R(ww_result),
+ggsave(file.path(tree_dir, "episewer_R_estimate.png"), plot_R(ww_result, seeding=TRUE),
         width = 8, height = 4, dpi = 150)
-ggsave(file.path(tree_dir, "episewer_growth_rate.png"), plot_growth_rate(ww_result),
+ggsave(file.path(tree_dir, "episewer_growth_rate.png"), plot_growth_rate(ww_result, seeding=TRUE),
         width = 8, height = 4, dpi = 150)
 ggsave(file.path(tree_dir, "episewer_concentration_fit.png"),
         plot_concentration(ww_result, measurements = measurements),
