@@ -264,7 +264,7 @@ def expected_load(incidence: np.ndarray, p: WastewaterParams,
                               scale=1.0 / p.indiv_shape)
 
     shed = discretised_gamma(p.shed_mean, p.shed_sd, p.shed_max_days)
-    transport = discretised_gamma(p.transport_mean, p.transport_sd, 10)
+    transport = discretised_gamma(p.transport_mean, p.transport_sd, 3)  # Assuming all the shedded gene copies reach the ww plant in no more than 3 days
     kernel = (np.convolve(shed, transport)
               * p.decay_fraction * p.total_load_per_infection)
     return np.convolve(mult, kernel)[:n]

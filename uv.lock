@@ -2151,6 +2151,38 @@ wheels = [
 ]
 
 [[package]]
+name = "snakemake-executor-plugin-slurm"
+version = "2.8.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "pandas" },
+    { name = "pyyaml" },
+    { name = "snakemake-executor-plugin-slurm-jobstep" },
+    { name = "snakemake-interface-common" },
+    { name = "snakemake-interface-executor-plugins" },
+    { name = "throttler" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/8c/74/56d92bf50d148b6bb3f39d096ad7bc4aa21509b917bee5921b94551c3a80/snakemake_executor_plugin_slurm-2.8.0.tar.gz", hash = "sha256:97d931284b1452b6a7afd2f1b6d2002c278ce7a5e8f6a982dc77688817d30399", size = 137886, upload-time = "2026-08-10T09:33:07.06Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b6/1d/5c61f9db841498be3c933bee40debcc3e74b0b0552f2446a5920ed9592fa/snakemake_executor_plugin_slurm-2.8.0-py3-none-any.whl", hash = "sha256:9b7fdb89261cee00a499d592f408d985ff64ae89916ece768d0506eb848ab58c", size = 46256, upload-time = "2026-08-10T09:33:06.073Z" },
+]
+
+[[package]]
+name = "snakemake-executor-plugin-slurm-jobstep"
+version = "0.6.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "snakemake-interface-common" },
+    { name = "snakemake-interface-executor-plugins" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/a5/88/7aaa97a325c2255651761de6c7e89c103d72351c7864a04bd605ece9d83c/snakemake_executor_plugin_slurm_jobstep-0.6.0.tar.gz", hash = "sha256:98fffdaf2eb8f06bf4ad07e46f3a0144fa84cefa88525b71717513f78707af95", size = 6762, upload-time = "2026-03-26T10:36:34.118Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/90/3e/a3ef44cb2a92f74208087fea16ac956493bf2fc924d4a7280a86785d9de1/snakemake_executor_plugin_slurm_jobstep-0.6.0-py3-none-any.whl", hash = "sha256:4ff9d064d97baae7bab2458ff5e63534c1b44574889e928f5e0b39a927dc398e", size = 7562, upload-time = "2026-03-26T10:36:34.784Z" },
+]
+
+[[package]]
 name = "snakemake-interface-common"
 version = "1.23.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2322,6 +2354,8 @@ dependencies = [
     { name = "pyvolve" },
     { name = "seaborn" },
     { name = "snakemake" },
+    { name = "snakemake-executor-plugin-slurm" },
+    { name = "snakemake-executor-plugin-slurm-jobstep" },
 ]
 
 [package.metadata]
@@ -2333,6 +2367,8 @@ requires-dist = [
     { name = "pyvolve", specifier = ">=1.1.0" },
     { name = "seaborn", specifier = ">=0.13.2" },
     { name = "snakemake", specifier = ">=9.27.0" },
+    { name = "snakemake-executor-plugin-slurm", specifier = ">=2.8.0" },
+    { name = "snakemake-executor-plugin-slurm-jobstep", specifier = "==0.6.0" },
 ]
 
 [[package]]

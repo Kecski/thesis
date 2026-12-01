@@ -1,10 +1,10 @@
 # Biological & Rate Parameters
-birth_rate = [35, 40] #[40, 60, 30]
-death_rate = [29.63]
-sampling_rate = [0.79] # Target sampling proportion: 0.025
+birth_rate = [80.3, 109.5, 58.4]#[42, 27]
+death_rate = [71.175] #[29.63]
+sampling_rate = [1.825] #[0.79] # Target sampling proportion: 0.025
 
 # Optional rate change times (leave empty or omit if not used)
-change_times_birth = [0.4] #[0.2, 0.4]
+change_times_birth = [0.15, 0.25]# [0.2, 0.4]
 change_times_death = []
 change_times_sampling = []
 
@@ -23,4 +23,4 @@ traj_type = "StochasticTrajectory"
 min_tips = 10
 # max_pop = 1000
 seed = 42
-# beast_cmd = "beast"
+# beast_cmd = "beast" 

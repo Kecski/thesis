@@ -7,11 +7,11 @@
 # Shedding / generation / incubation distributions (mean and sd in days)
 shed_mean: 4
 shed_sd: 2
-gen_mean: 3
-gen_sd: 2.4
+gen_mean: 5 # 3
+gen_sd: 5 # 2.4
 incub_mean: 1
 incub_sd: 1.17
-load_per_case: 1.0e+12
+load_per_case: 7.2e+11
  
 # Stan settings
 iter_warmup: 500
@@ -22,7 +22,7 @@ seed: 42
  
 # Sections for the per-section summaries.
 # Option A: equal-length sections (leave breakpoints out)
-num_segments: 4
+num_segments: 10
 # Option B: explicit breakpoints (n+1 dates -> n sections); overrides Option A
 # breakpoints:
 #   - "2020-03-01"

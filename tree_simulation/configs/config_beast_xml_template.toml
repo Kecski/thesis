@@ -18,13 +18,13 @@ date_regex = '_(\d{4}(?:\.\d+)?)$'
 # dates_csv = "dates.csv"
 
 [mcmc]
-chain_length = 5_000_000
-store_every  = 2_000
+chain_length = 20_000_000
+store_every  = 10_000
 log_every    = 2_000
 
 [model]
 # Rate of becoming uninfectious, per YEAR (30.42 = 365/12 -> 12-day infectious period)
-become_uninfectious_rate = 30.42
+become_uninfectious_rate = 73
 # Must be larger than the sampling time span and than the last Re change time (units: years)
 origin_initial = 5.0
 re_upper = 10.0
@@ -54,8 +54,8 @@ re_change_times = []
 # `initial` (optional) = MCMC starting values; default is the prior mean
 # (exp(M) for LogNormal with mean_in_real_space = false).
 # ---------------------------------------------------------------
-[re_prior]
-distribution       = "LogNormal"
+[re_prior] 
+distribution       = "LogNormal" #Could be Normal
 mean_in_real_space = true
 mean    = 1
 sigma   = 1.25     # or just: sigma = 0.3
@@ -64,7 +64,7 @@ initial = 1
 [sampling]
 initial = 0.1
 # LogNormal prior on the sampling proportion (M on log scale, S = SD on log scale)
-prior_m = 1.0
+prior_m = 0.1
 prior_s = 1.25
 
 [clock]
