@@ -18,7 +18,7 @@ import sys
 import tomllib
 from pathlib import Path
 from general_utils import log_and_save_parameters
-from create_remaster_xml_utils import write_single_tree_xml, write_single_tree_for_wastewater_xml
+from create_remaster_xml_utils import write_single_tree_for_wastewater_xml, write_sir_tree_for_wastewater_xml
 
 def parse_args():
     p = argparse.ArgumentParser(
@@ -88,6 +88,8 @@ def load_config(config_path: Path) -> dict:
 
     # Parsed config dictionary with default fallback values
     return {
+        "type": config.get("type", "birth_death"),
+        "population_size": config.get("population_size", 10),
         "birth_rate": to_float_list(config["birth_rate"]),
         "death_rate": to_float_list(config["death_rate"]),
         "sampling_rate": to_float_list(config.get("sampling_rate", [1.0])),
@@ -105,7 +107,12 @@ def load_config(config_path: Path) -> dict:
 
 def validate_config(cfg: dict):
     errors = []
-
+    if cfg["type"] not in ["birth_death", "sir"]:
+        errors.append(f"'type' must be either 'birth_death' or 'sir'. You provided '{cfg['type']}'.")
+    if cfg["type"] == "sir":
+        if cfg["population_size"] < 1:
+            errors.append("'population_size' must be positive")
+    
     for name in ["birth_rate", "death_rate", "sampling_rate"]:
         if any(r < 0 for r in cfg[name]):
             errors.append(f"'{name}' values must all be >= 0.")
@@ -170,25 +177,47 @@ def main():
     # Parameter record log
     log_and_save_parameters(cfg, output_dir, filename="parameters.txt")
 
+    
     # Generate XML file
     xml_file_path = output_dir / f"{cfg['output_name']}.xml"
-    write_single_tree_for_wastewater_xml(
-        file_path=str(xml_file_path),
-        n_sims=cfg["n_sims"],
-        birth_rate=cfg["birth_rate"],
-        death_rate=cfg["death_rate"],
-        change_times_birth=cfg["change_times_birth"],
-        change_times_death=cfg["change_times_death"],
-        change_times_sampling=cfg["change_times_sampling"],
-        max_time=cfg["max_time"],
-        sequencing_delay=cfg["sequencing_delay"],
-        sampling_rate=cfg["sampling_rate"],
-        loggers_base=str(Path("logs") / cfg["output_name"]),
-        traj_type=cfg["traj_type"],
-        init_pop=cfg["init_pop"],
-        ends_when=f"X>={cfg['max_pop']}" if cfg["max_pop"] is not None else None,
-        must_have=f"S>={cfg['min_tips']}" if cfg["min_tips"] is not None else None,
-    )
+    
+    if cfg["type"] == "birth_death":
+        write_single_tree_for_wastewater_xml(
+            file_path=str(xml_file_path),
+            n_sims=cfg["n_sims"],
+            birth_rate=cfg["birth_rate"],
+            death_rate=cfg["death_rate"],
+            change_times_birth=cfg["change_times_birth"],
+            change_times_death=cfg["change_times_death"],
+            change_times_sampling=cfg["change_times_sampling"],
+            max_time=cfg["max_time"],
+            sequencing_delay=cfg["sequencing_delay"],
+            sampling_rate=cfg["sampling_rate"],
+            loggers_base=str(Path("logs") / cfg["output_name"]),
+            traj_type=cfg["traj_type"],
+            init_pop=cfg["init_pop"],
+            ends_when=f"X>={cfg['max_pop']}" if cfg["max_pop"] is not None else None,
+            must_have=f"S>={cfg['min_tips']}" if cfg["min_tips"] is not None else None,
+        )
+    elif cfg["type"] == "sir":
+        write_sir_tree_for_wastewater_xml(
+                    file_path=str(xml_file_path),
+                    n_sims=cfg["n_sims"],
+                    birth_rate=cfg["birth_rate"],
+                    death_rate=cfg["death_rate"],
+                    population_size = cfg["population_size"],
+                    change_times_birth=cfg["change_times_birth"],
+                    change_times_death=cfg["change_times_death"],
+                    change_times_sampling=cfg["change_times_sampling"],
+                    max_time=cfg["max_time"],
+                    sequencing_delay=cfg["sequencing_delay"],
+                    sampling_rate=cfg["sampling_rate"],
+                    loggers_base=str(Path("logs") / cfg["output_name"]),
+                    traj_type=cfg["traj_type"],
+                    init_pop=cfg["init_pop"],
+                    ends_when=f"S>={cfg['max_pop']}" if cfg["max_pop"] is not None else None,
+                    must_have=f"sampled>={cfg['min_tips']}" if cfg["min_tips"] is not None else None,
+                )
 
 
 if __name__ == "__main__":

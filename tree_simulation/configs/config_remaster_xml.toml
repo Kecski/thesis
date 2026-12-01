@@ -1,10 +1,14 @@
+# Type of the simulation. Currently supported types: birth_death, sir
+type = "sir"
+population_size = 100_000 # Only used for SIR model
+
 # Biological & Rate Parameters
-birth_rate = [80.3, 109.5, 58.4]#[42, 27]
+birth_rate = [109.5]#[42, 27]
 death_rate = [71.175] #[29.63]
 sampling_rate = [1.825] #[0.79] # Target sampling proportion: 0.025
 
 # Optional rate change times (leave empty or omit if not used)
-change_times_birth = [0.15, 0.25]# [0.2, 0.4]
+change_times_birth = []# [0.2, 0.4]
 change_times_death = []
 change_times_sampling = []
 

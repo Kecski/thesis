@@ -407,6 +407,101 @@ def write_single_tree_for_wastewater_xml(file_path: str,
         f.write(create_loggers(loggers_base, "trajectory", "tree", "S", "removed", indent=2) + "\n")
         f.write('\t</run>\n')
         f.write('</beast>\n')
+        
+        
+def write_sir_tree_for_wastewater_xml(file_path: str, 
+                                         n_sims: int,
+                                         birth_rate: list[float], 
+                                         death_rate: list[float],
+                                         population_size: int=100000,
+                                         change_times_birth: list[float] | None=None,
+                                         change_times_death: list[float] | None=None,
+                                         change_times_sampling: list[float] | None=None,
+                                         max_time: float=10.,
+                                         sequencing_delay: float=0.,
+                                         sampling_rate: list[float]=[1.], 
+                                         loggers_base="simulation",
+                                         traj_type: str="StochasticTrajectory",
+                                         init_pop: int=1,
+                                         ends_when: str | None=None,
+                                         must_have: str | None="S>=1"
+                                         ) -> None:
+    """
+    Build a complete, ready-to-run ReMaster BEAST2 XML file for simulating
+    a single birth-death tree, and write it to disk.
+
+    Internally this initializes three populations (X: living, S: sampled,
+    removed: unsampled removals), builds birth/death/sampling reactions,
+    wraps them in a trajectory and tree simulation, attaches the standard
+    trajectory/full-tree/sampled-tree loggers, and writes the resulting
+    <beast>...</beast> document to `file_path`.
+
+    Args:
+        file_path (str): Output path for the generated .xml file. Any
+            existing file at this path is overwritten.
+        n_sims (int): Number of simulation replicates (`nSims` attribute).
+        birth_rate (list[float]): Birth rate(s); a single-element list for
+            a constant rate, or multiple values for a piecewise-constant
+            rate schedule paired with `change_times_birth`.
+        death_rate (list[float]): Death rate(s); same convention as
+            `birth_rate`, paired with `change_times_death`.
+        change_times_birth (list[float] | None, optional): Time points at
+            which the birth rate changes. Defaults to None.
+        change_times_death (list[float] | None, optional): Time points at
+            which the death rate changes. Defaults to None.
+        change_times_sampling (list[float] | None, optional): Time points
+            at which the sampling rate changes. Defaults to None.
+        max_time (float, optional): Maximum simulated time. Defaults to 10.
+        sampling_rate (list[float], optional): Sampling rate(s); same
+            convention as `birth_rate`, paired with `change_times_sampling`.
+            Defaults to [1.].
+        loggers_base (str, optional): Base name used for the three output
+            log files. Defaults to "simulation".
+        traj_type (str, optional): ReMaster trajectory `spec` class to use.
+            Defaults to "StochasticTrajectory".
+        init_pop (int, optional): Initial size of population X. Defaults to 1.
+        ends_when (str | None, optional): Optional simulation-ending
+            condition expression. Defaults to None.
+        must_have (str | None, optional): Condition the simulation must
+            satisfy; defaults to "S>=1" (at least one sample).
+
+    Returns:
+        None: Writes the XML file to `file_path` as a side effect.
+    """
+    sequencing_delay_in_years = sequencing_delay / 365.25
+    end_of_simulation = max_time + sequencing_delay_in_years
+    sampling_rate.append(0)
+    if change_times_sampling is not None:
+        change_times_sampling.append(max_time)
+    else:
+        change_times_sampling = [max_time]
+        
+    adjusted_birth_rate = [b / population_size for b in birth_rate]
+    
+    populations = [initialize_population("S", population_size - init_pop),
+                   initialize_population("I", init_pop), 
+                   initialize_sample_population("sampled", 0),
+                   initialize_sample_population("removed", 0)]
+    reactions = [create_reaction(adjusted_birth_rate, "S + I", "2I", change_times_birth), 
+                 create_reaction(death_rate, "I", "removed", change_times_death), 
+                 create_reaction(sampling_rate, "I", "sampled + removed", change_times_sampling)]
+    punctual_reactions = [create_punctual_reaction([1.0], [end_of_simulation], "I", "removed")]
+    
+    with open(file_path, "w") as f:
+        f.write('<beast version="2.0" namespace="beast.base.inference:beast.base.inference.parameter:remaster">\n')
+        f.write(f'\t<run spec="Simulator" nSims="{n_sims}">\n')
+        f.write(create_tree_simulation(create_trajectory(populations, 
+                                                         reactions,
+                                                         punctual_reactions, 
+                                                         max_time=end_of_simulation, 
+                                                         spec=traj_type, 
+                                                         ends_when=ends_when, 
+                                                         must_have=must_have, 
+                                                         indent=3), indent=2) + "\n")
+        f.write(create_loggers(loggers_base, "trajectory", "tree", "sampled", "removed", indent=2) + "\n")
+        f.write('\t</run>\n')
+        f.write('</beast>\n')
+
 
 
 
