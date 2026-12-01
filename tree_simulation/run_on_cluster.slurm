@@ -1,9 +1,9 @@
 #!/bin/bash
 #SBATCH --job-name=test_simulation
-#SBATCH --time=12:00:00
+#SBATCH --time=36:00:00
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=10
-#SBATCH --mem-per-cpu=8G
+#SBATCH --cpus-per-task=1
+#SBATCH --mem-per-cpu=1G
 #SBATCH --output=logs/%x_%j.out
 #SBATCH --error=logs/%x_%j.err
 
@@ -43,4 +43,4 @@ cd tree_simulation
 mkdir -p logs
 
 # uv run snakemake --unlock
-uv run snakemake --cores "$SLURM_CPUS_PER_TASK"
+uv run snakemake --profile snakemake_profiles/euler --rerun-incomplete
