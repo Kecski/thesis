@@ -1,5 +1,5 @@
 <beast version="2.0" namespace="beast.base.inference:beast.base.inference.parameter:remaster">
-	<run spec="Simulator" nSims="1">
+	<run spec="Simulator" nSims="3">
 		<simulate id="tree" spec="SimulatedTree">
 			<trajectory id="trajectory" spec="StochasticTrajectory" maxTime="0.5383299110198494" mustHave="sampled>=10">
 				<population id="S" spec="RealParameter" value="99999"/>

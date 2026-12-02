@@ -55,7 +55,7 @@ re_change_times = []
 # (exp(M) for LogNormal with mean_in_real_space = false).
 # ---------------------------------------------------------------
 [re_prior] 
-distribution       = "LogNormal" #Could be Normal
+distribution       = "Normal" #Could be Normal
 mean_in_real_space = true
 mean    = 1
 sigma   = 1.25     # or just: sigma = 0.3

@@ -161,6 +161,78 @@ rule run_remaster:
         cd -
         """
 
+rule compute_rt:
+    input:
+        script = "compute_rt.py",
+        traj = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.traj",
+        config = f"{base_configs_dir}/config_remaster_xml.toml"
+    output:
+        sections = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_sections.csv"
+    params:
+        simulation_length = simulation_length,
+        variable = "R",
+        n_sections = num_sections,
+        sd = 0.1, #0.05,
+        start_date = start_date
+    threads: 1
+    resources:
+        runtime = 10,
+        mem_mb_per_cpu = 1000
+    shell:
+        """
+        uv run {input.script} {input.traj} \
+            --config {input.config} \
+            --sample {wildcards.tree_id} \
+            --sampling-stop {params.simulation_length} \
+            --period-end {params.simulation_length} \
+            --n-sections {params.n_sections} \
+            --sd {params.sd} \
+            --start-date {params.start_date} \
+            -o {output.sections}
+        """
+    
+rule make_csvs:
+    input:
+        script = "make_summary_csv.py",
+        remaster_config = f"{base_configs_dir}/config_remaster_xml.toml",
+        episewer_config = f"{base_configs_dir}/config_episewer.yml"
+    output:
+        # true_values_summary = f"{data_dir}/wastewater/tree_{{tree_id}}/true_values_summary.csv",
+        base_summary = f"{data_dir}/wastewater/tree_{{tree_id}}/base_summary.csv"
+    params:
+        start_date = start_date,
+        sim_length = simulation_length,
+        num_sections = num_sections,
+        variable = "R",
+
+        means_true_values = " ".join(list(map(str, averaged_R(times, real_Re, real_change_times)))),
+        sds_true_values = " ".join(["0.05" for _ in range(num_sections)]),
+        means_base = " ".join(["1" for _ in range(num_sections)]),
+        sds_base = " ".join(["1" for _ in range(num_sections)])
+    threads: 1
+    resources:
+        runtime = 10,
+        mem_mb_per_cpu = 1000
+    shell:
+        # uv run {input.script} \
+        #     --start-date {params.start_date} \
+        #     --simulation-length {params.sim_length} \
+        #     --num-sections {params.num_sections} \
+        #     --means {params.means_true_values} \
+        #     --sds {params.sds_true_values} \
+        #     --variable {params.variable} \
+        #     --output {output.true_values_summary}
+        """
+        uv run {input.script} \
+            --start-date {params.start_date} \
+            --simulation-length {params.sim_length} \
+            --num-sections {params.num_sections} \
+            --means {params.means_base} \
+            --sds {params.sds_base} \
+            --variable {params.variable} \
+            --output {output.base_summary}
+        """
+
 rule get_tree_sizes:
     input:
         script = "get_tree_sizes.py",
@@ -275,55 +347,13 @@ rule run_episewer:
             --sequencing-delay {params.sequencing_delay}
         """
 
-rule make_csvs:
-    input:
-        script = "make_summary_csv.py",
-        remaster_config = f"{base_configs_dir}/config_remaster_xml.toml",
-        episewer_config = f"{base_configs_dir}/config_episewer.yml"
-    output:
-        true_values_summary = f"{data_dir}/wastewater/tree_{{tree_id}}/true_values_summary.csv",
-        base_summary = f"{data_dir}/wastewater/tree_{{tree_id}}/base_summary.csv"
-    params:
-        start_date = start_date,
-        sim_length = simulation_length,
-        num_sections = num_sections,
-        variable = "R",
-
-        means_true_values = " ".join(list(map(str, averaged_R(times, real_Re, real_change_times)))),
-        sds_true_values = " ".join(["0.05" for _ in range(num_sections)]),
-        means_base = " ".join(["1" for _ in range(num_sections)]),
-        sds_base = " ".join(["1" for _ in range(num_sections)])
-    threads: 1
-    resources:
-        runtime = 10,
-        mem_mb_per_cpu = 1000
-    shell:
-        """
-        uv run {input.script} \
-            --start-date {params.start_date} \
-            --simulation-length {params.sim_length} \
-            --num-sections {params.num_sections} \
-            --means {params.means_true_values} \
-            --sds {params.sds_true_values} \
-            --variable {params.variable} \
-            --output {output.true_values_summary}
-        
-        uv run {input.script} \
-            --start-date {params.start_date} \
-            --simulation-length {params.sim_length} \
-            --num-sections {params.num_sections} \
-            --means {params.means_base} \
-            --sds {params.sds_base} \
-            --variable {params.variable} \
-            --output {output.base_summary}
-        """
-
 rule make_beast_configs:
     input:
         script = "make_beast_config.py",
         config = f"{base_configs_dir}/config_beast_xml_template.toml",
         summaries_episewer = f"{data_dir}/wastewater/tree_{{tree_id}}/episewer_summary.csv",
-        summaries_true_values = f"{data_dir}/wastewater/tree_{{tree_id}}/true_values_summary.csv",
+        #summaries_true_values = f"{data_dir}/wastewater/tree_{{tree_id}}/true_values_summary.csv",
+        summaries_true_values = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_sections.csv",
         summaries_base = f"{data_dir}/wastewater/tree_{{tree_id}}/base_summary.csv"
     output:
         configs = expand(f"{data_dir}/configs/tree_{{{{tree_id}}}}/config_beast_xml_{{config_type}}.toml", config_type=CONFIG_TYPES)
