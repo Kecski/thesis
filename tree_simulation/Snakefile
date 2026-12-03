@@ -22,6 +22,7 @@ tree_distance_prefix = config.get("tree_distance_prefix", "out")
 with open(f"{base_configs_dir}/config_sequence_mutation.toml", "rb") as f:
     config_sequence_mutation = tomllib.load(f)
 start_date = config_sequence_mutation.get("start_date", 2002.0)
+real_clock_rate = config_sequence_mutation["clock_rate"]
 
 # Loading the parameter for number of sections for beast to estimate
 num_sections = 10
@@ -29,6 +30,7 @@ num_sections = 10
 # Loading other necessary parameters from the remaster config file
 with open(f"{base_configs_dir}/config_remaster_xml.toml", "rb") as f:
     config_remaster = tomllib.load(f)
+real_sampling_proportion = config_remaster["sampling_rate"][0] / (config_remaster["sampling_rate"][0] + config_remaster["death_rate"][0])
 real_Re = np.array(config_remaster["birth_rate"]) / (np.array(config_remaster["death_rate"]) + np.array(config_remaster["sampling_rate"]))
 #real_Re = np.flip(real_Re) # The values have to be in reverse order as beast looks at time the opposite way, going back towards the origin
 # real_change_times = list(map(str, [simulation_length - x for x in config_remaster["change_times_birth"]])) # As beast looks at the time backwards we need to calculate how much time ago did a change happen
@@ -53,6 +55,7 @@ RENV_DIR = os.path.abspath(os.path.join(workflow.basedir, ".."))
 
 # Wildcardd
 BEAST_SEEDS = [17, 42, 37]
+SEED_STRIDE = 1000
 TREE_IDS = [i for i in range(n_sims)]
 
 CONFIG_TYPES = ["base", "sections", "whole_period", "true_values"]
@@ -513,10 +516,13 @@ rule run_beast:
         typed_trees = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/{{config_type}}_{{beast_seed}}.sequences.typed.trees",
         typed_node_trees = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/{{config_type}}_{{beast_seed}}.sequences.typed.node.trees",
         state = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/{{config_type}}_{{beast_seed}}.xml.state"
+    params:
+        used_prefix = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/{{config_type}}_{resources.used_seed}"
     threads: 4
     resources:
-        runtime = lambda wildcards, attempt: 240 + attempt * 60,
-        mem_mb_per_cpu = lambda wildcards, attempt: 4000 * attempt
+        runtime = lambda wildcards, attempt: 240 + attempt * 120,
+        mem_mb_per_cpu = lambda wildcards, attempt: 4000 * attempt,
+        used_seed = lambda wildcards, attempt: int(wildcards.beast_seed) + SEED_STRIDE * (attempt-1)
     shell:
         """
         beast \
@@ -525,6 +531,17 @@ rule run_beast:
             -working \
             -statefile {output.state} \
             {input.xml}
+
+        # On a retry BEAST wrote files named after the new seed. Rename them to the
+        # names tied to the wildcard seed, and keep a record of the seed really used.
+        if [ "{resources.used_seed}" != "{wildcards.beast_seed}" ]; then
+            mv {params.used_prefix}-sequences.trees             {output.trees}
+            mv {params.used_prefix}.log                         {output.logs}
+            mv {params.used_prefix}.sequences.typed.trees       {output.typed_trees}
+            mv {params.used_prefix}.sequences.typed.node.trees  {output.typed_node_trees}
+            mv {params.used_prefix}.xml.state                   {output.state}
+        fi
+        echo {resources.used_seed} > {output.logs}.seed
         """
 
 rule combine_beast_logs:
@@ -657,8 +674,8 @@ rule compare_beast_logs:
         estimate = "median",
         reference = "true_values",
         truth = " ".join([
-            "samplingProportion=0.025",
-            "clockRate=0.00112",
+            f"samplingProportion={real_sampling_proportion}",
+            f"clockRate={real_clock_rate}",
             f"originBDMMPrime={simulation_length}"
         ]),
         burnin = 0,
