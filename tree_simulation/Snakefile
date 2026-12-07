@@ -107,7 +107,11 @@ rule all:
             f"{data_dir}/results/posterior_analysis/tree_{{tree_id}}",
             tree_id=TREE_IDS
          )), # posterior analysis of beast logs
-        directory(f"{data_dir}/results/posterior_analysis/comparison")
+        directory(f"{data_dir}/results/posterior_analysis/comparison"),
+        expand(
+            f"{data_dir}/results/rt_plots/tree_{{tree_id}}/prior_comparison.png",
+            tree_id=TREE_IDS
+        )
 
 
 # Create the xml file for the remaster simulation
@@ -156,52 +160,22 @@ rule run_remaster:
     threads: 1
     resources:
         runtime = 60,
-        mem_mb_per_cpu = lambda wildcards, attempt: 4000 * attempt
+        mem_mb_per_cpu = lambda wildcards, attempt: 2000 + 4000 * (attempt-1)
     shell:
         """
         cd {params.working_dir}
         beast -overwrite -seed {params.seed} {params.xml}
         cd -
         """
-
-rule compute_rt:
-    input:
-        script = "compute_rt.py",
-        traj = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.traj",
-        config = f"{base_configs_dir}/config_remaster_xml.toml"
-    output:
-        sections = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_sections.csv"
-    params:
-        simulation_length = simulation_length,
-        variable = "R",
-        n_sections = num_sections,
-        sd = 0.1, #0.05,
-        start_date = start_date
-    threads: 1
-    resources:
-        runtime = 10,
-        mem_mb_per_cpu = 1000
-    shell:
-        """
-        uv run {input.script} {input.traj} \
-            --config {input.config} \
-            --sample {wildcards.tree_id} \
-            --sampling-stop {params.simulation_length} \
-            --period-end {params.simulation_length} \
-            --n-sections {params.n_sections} \
-            --sd {params.sd} \
-            --start-date {params.start_date} \
-            -o {output.sections}
-        """
     
-rule make_csvs:
+rule make_base_csvs:
     input:
         script = "make_summary_csv.py",
         remaster_config = f"{base_configs_dir}/config_remaster_xml.toml",
         episewer_config = f"{base_configs_dir}/config_episewer.yml"
     output:
         # true_values_summary = f"{data_dir}/wastewater/tree_{{tree_id}}/true_values_summary.csv",
-        base_summary = f"{data_dir}/wastewater/tree_{{tree_id}}/base_summary.csv"
+        base_summary = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_base_sections.csv"
     params:
         start_date = start_date,
         sim_length = simulation_length,
@@ -312,7 +286,7 @@ rule simulate_wastewater_data:
     threads: 1
     resources:
         runtime = 60,
-        mem_mb_per_cpu = 2000
+        mem_mb_per_cpu = lambda wildcards, attempt: 200 + 4000 * (attempt-1)
     shell:
         """
         uv run {input.script} \
@@ -341,7 +315,7 @@ rule run_episewer:
     threads: 4
     resources:
         runtime = 60,
-        mem_mb_per_cpu = 2000
+        mem_mb_per_cpu = lambda wildcards, attempt: 200 + 4000 * (attempt-1)
     shell:
         """
         RENV_PROJECT="{params.renv}" Rscript {input.script} {input.config} \
@@ -350,14 +324,74 @@ rule run_episewer:
             --sequencing-delay {params.sequencing_delay}
         """
 
+rule compute_rt:
+    input:
+        script = "compute_rt.py",
+        traj = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.traj",
+        config = f"{base_configs_dir}/config_remaster_xml.toml"
+        # ww_measurements = f"{data_dir}/wastewater/tree_{{tree_id}}/measurements.csv"
+    output:
+        sections = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_true_values_sections.csv",
+        true_rt_plot = f"{data_dir}/results/rt_plots/tree_{{tree_id}}/true_rt_plot.png"
+    params:
+        simulation_length = simulation_length,
+        variable = "R",
+        n_sections = num_sections,
+        sd = 0.05, #0.05,
+        start_date = start_date
+    threads: 1
+    resources:
+        runtime = 60,
+        mem_mb_per_cpu = lambda wildcards, attempt: 2000 + 4000 * (attempt-1)
+    shell:
+        """
+        uv run {input.script} {input.traj} \
+            --config {input.config} \
+            --sample {wildcards.tree_id} \
+            --sampling-stop {params.simulation_length} \
+            --period-end {params.simulation_length} \
+            --n-sections {params.n_sections} \
+            --start-date {params.start_date} \
+            --sd {params.sd} \
+            -o {output.sections} \
+            --plot {output.true_rt_plot} \
+            --plot-priors
+        """
+
+rule plot_priors:
+    input:
+        script = "plot_priors.py",
+        # base_priors = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_base_sections.csv",
+        true_values_priors = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_true_values_sections.csv",
+        sections_priors = f"{data_dir}/wastewater/tree_{{tree_id}}/episewer_summary.csv"
+    output:
+        plot = f"{data_dir}/results/rt_plots/tree_{{tree_id}}/prior_comparison.png"
+    params:
+        variable = "R",
+        labels = "true_values sections",
+        title = "Prior comparison"
+    threads: 1
+    resources:
+        runtime = 10,
+        mem_mb_per_cpu = 1000
+    shell:
+        """
+        uv run {input.script} \
+            {input.true_values_priors} {input.sections_priors} \
+            --variable {params.variable} \
+            --labels {params.labels} \
+            --title "{params.title}" \
+            -o {output.plot}
+        """
+
 rule make_beast_configs:
     input:
         script = "make_beast_config.py",
         config = f"{base_configs_dir}/config_beast_xml_template.toml",
         summaries_episewer = f"{data_dir}/wastewater/tree_{{tree_id}}/episewer_summary.csv",
         #summaries_true_values = f"{data_dir}/wastewater/tree_{{tree_id}}/true_values_summary.csv",
-        summaries_true_values = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_sections.csv",
-        summaries_base = f"{data_dir}/wastewater/tree_{{tree_id}}/base_summary.csv"
+        summaries_true_values = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_true_values_sections.csv",
+        summaries_base = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_base_sections.csv"
     output:
         configs = expand(f"{data_dir}/configs/tree_{{{{tree_id}}}}/config_beast_xml_{{config_type}}.toml", config_type=CONFIG_TYPES)
         # config_base = "configs/{tree_id}/config_beast_xml_base.toml",
@@ -527,7 +561,7 @@ rule run_beast:
         """
         beast \
             -overwrite \
-            -seed {wildcards.beast_seed} \
+            -seed {resources.used_seed} \
             -working \
             -statefile {output.state} \
             {input.xml}

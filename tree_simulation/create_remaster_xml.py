@@ -196,8 +196,8 @@ def main():
             loggers_base=str(Path("logs") / cfg["output_name"]),
             traj_type=cfg["traj_type"],
             init_pop=cfg["init_pop"],
-            ends_when=f"X>={cfg['max_pop']}" if cfg["max_pop"] is not None else None,
-            must_have=f"S>={cfg['min_tips']}" if cfg["min_tips"] is not None else None,
+            ends_when=f"I>={cfg['max_pop']}" if cfg["max_pop"] is not None else None,
+            must_have=f"sampled>={cfg['min_tips']}" if cfg["min_tips"] is not None else None,
         )
     elif cfg["type"] == "sir":
         write_sir_tree_for_wastewater_xml(
@@ -215,7 +215,7 @@ def main():
                     loggers_base=str(Path("logs") / cfg["output_name"]),
                     traj_type=cfg["traj_type"],
                     init_pop=cfg["init_pop"],
-                    ends_when=f"S>={cfg['max_pop']}" if cfg["max_pop"] is not None else None,
+                    ends_when=f"I>={cfg['max_pop']}" if cfg["max_pop"] is not None else None,
                     must_have=f"sampled>={cfg['min_tips']}" if cfg["min_tips"] is not None else None,
                 )
 
