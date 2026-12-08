@@ -309,7 +309,7 @@ def simulate_wastewater(incidence: np.ndarray,
     conc = load / flow
 
     s = np.sqrt(np.log(1 + p.meas_cv ** 2))
-    noise = rng.lognormal(-0.5 * s ** 2, s, size=(n, p.n_replicates))
+    noise = rng.lognormal(-0.5 * s ** 2, s, size=(n, p.n_replicates))   # Mean = 1, SD = meas_cv
     meas = conc[:, None] * noise
     censored = meas < p.lod
     meas = np.where(censored, np.nan, meas)

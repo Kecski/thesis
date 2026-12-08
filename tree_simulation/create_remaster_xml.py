@@ -101,6 +101,7 @@ def load_config(config_path: Path) -> dict:
         "traj_type": str(config.get("traj_type", "StochasticTrajectory")),
         "max_pop": config.get("max_pop"),
         "min_tips": config.get("min_tips"),
+        "max_tips": config.get("max_tips"),
         "beast_cmd": str(config.get("beast_cmd", "beast")),
         "seed": config.get("seed"),
     }
@@ -129,6 +130,8 @@ def validate_config(cfg: dict):
         errors.append("'max_pop' must be >= 1.")
     if cfg["min_tips"] is not None and cfg["min_tips"] < 1:
         errors.append("'min_tips' must be >= 1.")
+    if cfg["max_tips"] is not None and cfg["max_tips"] < cfg["min_tips"]:
+        errors.append("'max_tips' must be >= 'min_tips'.")
 
     for ct_key in ["change_times_birth", "change_times_death", "change_times_sampling"]:
         cts = cfg[ct_key]
@@ -181,6 +184,15 @@ def main():
     # Generate XML file
     xml_file_path = output_dir / f"{cfg['output_name']}.xml"
     
+    if cfg["min_tips"] is not None and cfg["max_tips"] is not None:
+        must_have = f"sampled>={cfg['min_tips']} &amp;&amp; sampled&lt;={cfg['max_tips']}"
+    elif cfg["min_tips"] is not None:
+        must_have = f"sampled>={cfg['min_tips']}"
+    elif cfg["max_tips"] is not None:
+        must_have = f"sampled&lt;={cfg['max_tips']}"
+    else:
+        must_have = None
+    
     if cfg["type"] == "birth_death":
         write_single_tree_for_wastewater_xml(
             file_path=str(xml_file_path),
@@ -197,7 +209,7 @@ def main():
             traj_type=cfg["traj_type"],
             init_pop=cfg["init_pop"],
             ends_when=f"I>={cfg['max_pop']}" if cfg["max_pop"] is not None else None,
-            must_have=f"sampled>={cfg['min_tips']}" if cfg["min_tips"] is not None else None,
+            must_have=must_have,
         )
     elif cfg["type"] == "sir":
         write_sir_tree_for_wastewater_xml(
@@ -216,7 +228,7 @@ def main():
                     traj_type=cfg["traj_type"],
                     init_pop=cfg["init_pop"],
                     ends_when=f"I>={cfg['max_pop']}" if cfg["max_pop"] is not None else None,
-                    must_have=f"sampled>={cfg['min_tips']}" if cfg["min_tips"] is not None else None,
+                    must_have=must_have,
                 )
 
 

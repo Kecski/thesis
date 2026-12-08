@@ -1,0 +1,24 @@
+<beast version="2.0" namespace="beast.base.inference:beast.base.inference.parameter:remaster">
+	<run spec="Simulator" nSims="10">
+		<simulate id="tree" spec="SimulatedTree">
+			<trajectory id="trajectory" spec="StochasticTrajectory" maxTime="0.5383299110198494" mustHave="sampled>=10 &amp;&amp; sampled&lt;=100">
+				<population id="I" spec="RealParameter" value="1"/>
+				<samplePopulation id="sampled" spec="RealParameter" value="0"/>
+				<samplePopulation id="removed" spec="RealParameter" value="0"/>
+
+				<reaction spec="Reaction" rate="87"> I -> 2I </reaction>
+				<reaction spec="Reaction" rate="71.175"> I -> removed </reaction>
+				<reaction spec="Reaction" rate="1.825 0" changeTimes="0.5"> I -> sampled + removed </reaction>
+				<reaction spec="PunctualReaction" p="1.0" times="0.5383299110198494"> I -> removed </reaction>
+			</trajectory>
+		</simulate>
+
+		<logger fileName="logs/sim.traj"> <log idref="trajectory"/> </logger>
+		<logger fileName="logs/sim.full.trees" mode="tree">
+			<log spec="TypedTreeLogger"> <tree spec="PrunedTree" samplePops="removed" simulatedTree="@tree"/> </log>
+		</logger>
+		<logger fileName="logs/sim.sampled.trees" mode="tree">
+			<log spec="TypedTreeLogger"> <tree spec="PrunedTree" samplePops="sampled" simulatedTree="@tree"/> </log>
+		</logger>
+	</run>
+</beast>
