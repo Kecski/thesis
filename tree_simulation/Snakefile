@@ -540,6 +540,12 @@ rule make_beast_xml:
             --template {input.template}
         """
 
+def beast_used_prefix(wildcards, resources):
+    """Prefix of the files BEAST really writes, i.e. named after the seed used on this attempt."""
+    return (
+        f"{data_dir}/beast_reconstructions/tree_{wildcards.tree_id}/"
+        f"{wildcards.config_type}_{resources.used_seed}"
+    )
 
 rule run_beast:
     input:
@@ -551,7 +557,7 @@ rule run_beast:
         typed_node_trees = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/{{config_type}}_{{beast_seed}}.sequences.typed.node.trees",
         state = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/{{config_type}}_{{beast_seed}}.xml.state"
     params:
-        used_prefix = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/{{config_type}}_{resources.used_seed}"
+        used_prefix = beast_used_prefix
     threads: 4
     resources:
         runtime = lambda wildcards, attempt: 240 + attempt * 120,

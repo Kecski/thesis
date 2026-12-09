@@ -184,14 +184,11 @@ def main():
     # Generate XML file
     xml_file_path = output_dir / f"{cfg['output_name']}.xml"
     
-    if cfg["min_tips"] is not None and cfg["max_tips"] is not None:
-        must_have = f"sampled>={cfg['min_tips']} &amp;&amp; sampled&lt;={cfg['max_tips']}"
-    elif cfg["min_tips"] is not None:
-        must_have = f"sampled>={cfg['min_tips']}"
-    elif cfg["max_tips"] is not None:
-        must_have = f"sampled&lt;={cfg['max_tips']}"
-    else:
-        must_have = None
+    must_have = "I>=0"
+    if cfg["min_tips"] is not None:
+        must_have += f" &amp;&amp; sampled>={cfg['min_tips']}"
+    if cfg["max_tips"] is not None:
+        must_have += f" &amp;&amp; sampled&lt;={cfg['max_tips']}"
     
     if cfg["type"] == "birth_death":
         write_single_tree_for_wastewater_xml(

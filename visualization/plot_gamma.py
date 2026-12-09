@@ -50,7 +50,7 @@ def main():
     ax.fill_between(x, dist.pdf(x), color="#2a6fbb", alpha=0.12)
 
     ax.axvline(args.mean, color="#1a1a1a", lw=2, ls="--", label="Expected load")
-    ax.axvline(sample, color="#d95f02", lw=2, ls="-", label=f"Random sample: expected load * {sample:.3g}")
+    ax.axvline(sample, color="#d95f02", lw=2, ls="-", label=f"Random individual: expected load * {sample:.3g}")
 
     ax.set_xlim(0, x_max)
     ax.set_ylim(bottom=0)
