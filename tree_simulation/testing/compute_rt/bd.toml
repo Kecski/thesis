@@ -3,7 +3,7 @@ type = "birth_death"
 population_size = 100_000 # Only used for SIR model
 
 # Biological & Rate Parameters
-birth_rate = [80, 182, 23, 42] #[75]#[42, 27]
+birth_rate = [80, 65, 92, 65] #[75]#[42, 27]
 death_rate = [71.175] #[71.175] #[29.63]
 sampling_rate = [1.825] #[1.825] #[0.79] # Target sampling proportion: 0.025
 

@@ -1,5 +1,5 @@
 # Input/Output Parameters
-data_dir: "data_exponential_growth"
+data_dir: "data_exponential_growth_2"
 base_configs_dir: "configs"
 
 remaster_output_name: "sim"

@@ -36,12 +36,37 @@ How results are combined
    summary_by_kind.csv deliberately use ALL runs, otherwise kinds that mix badly would look
    better than they are. Dropped entries are listed in excluded_low_ESS_runs.csv.
 
+Reproduction number Rt (birth-death skyline)
+--------------------------------------------
+Every Rt interval of the skyline is treated as its own parameter, Rt_01 (oldest interval,
+starting at the origin) ... Rt_NN (ending at the present). All runs must have the same
+number of intervals (otherwise the Rt part is skipped with a warning). Because they are
+ordinary parameters, steps 1-6 above apply to every interval: summary_by_kind.csv,
+tree_level_estimates.csv, paired_differences_vs_reference.csv, friedman_all_kinds.csv,
+the ESS filter, and accuracy/coverage if the truth is given (--truth-rt, oldest first,
+or --truth Rt_01=2.0 ...). Output in <output>/Rt/:
+    Rt_skyline_pooled.png           skyline per kind: median and 95% HPD of the posterior
+                                    pooled over all trees (equal weight per run)
+    Rt_skyline_pooled_by_kind.png   the same, one panel per kind, with every tree's own
+                                    median as a thin coloured line
+    Rt_skyline_mean_over_trees.png  skyline per kind: mean over trees of the per-tree
+                                    median, 95% bootstrap CI over trees
+    Rt_all_intervals_by_kind.png    every interval side by side, one box per kind
+    Rt_paired_differences.png       kind - reference per interval (tree-paired, with CI)
+    Rt_skyline_table.csv            the numbers behind the skyline plots
+    per_interval/Rt_XX/             the usual per-parameter plots for every interval
+How Rt columns, their order and the interval boundaries are found (or set with
+--rt-regex, --times-are-ages, --rt-times, --rt-duration, --origin-param) is described in
+analyse_beast_logs.py; the mapping and the time grid are printed when the script runs.
+
 Requires analyse_beast_logs.py (the first script) in the same folder.
 
 Examples
 --------
-    python summarise_beast_directories.py /path/to/root -o summary \
+    python compare_beast_logs.py /path/to/root -o summary \
         --truth samplingProportion=0.05 --reference true_values
+    python compare_beast_logs.py /path/to/root -o summary --reference true_values \
+        --truth-rt 2.0 1.6 1.2 0.9 1.4 --no-times-are-ages
 """
 import argparse
 import re
@@ -59,7 +84,10 @@ import seaborn as sns
 from scipy import stats as sps
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from analyse_beast_logs import apply_burnin, compute_stats, hpd_interval, read_log, safe_name  # noqa: E402
+from analyse_beast_logs import (apply_burnin, compute_stats, hpd_interval, read_log,  # noqa: E402
+                                safe_name, add_rt_arguments, draw_skyline, find_rt_columns,
+                                finish_skyline_axes, plot_rt_by_interval, plot_skyline_overlay,
+                                rt_label, rt_time_axis, skyline_x)
 
 DEFAULT_PARAMS = ["samplingProportion", "posterior", "likelihood", "prior",
                   "Tree.height", "clockRate", "originBDMMPrime"]
@@ -97,6 +125,9 @@ def collect(root, args):
 
     rows = []
     pooled = defaultdict(list)  # (kind, parameter) -> list of sub-sampled arrays (one per run)
+    rt_count = {}               # (directory, file) -> number of Rt intervals found in that run
+    rt_axes = {}                # (directory, file) -> time grid of the Rt intervals
+    rt_printed = False
     for d in dirs:
         n_files = 0
         for f in sorted(d.iterdir()):
@@ -116,10 +147,26 @@ def collect(root, args):
             # chain length in MCMC states: all logged states, or only those after burn-in
             n_states = (len(df) if args.ess_basis == "total" else len(post)) * step
             n_files += 1
+
+            # (label, column) pairs to summarise: the requested parameters ...
+            targets = []
             for label in args.params:
                 col = resolve_column([c for c in post.columns if c != "Sample"], label)
-                if col is None:
-                    continue
+                if col is not None:
+                    targets.append((label, col))
+            # ... plus every Rt interval (Rt_01 = oldest), see analyse_beast_logs.find_rt_columns
+            rt = find_rt_columns(post.columns, args.rt_regex, args.times_are_ages)
+            rt_count[(d.name, f.name)] = len(rt.cols)
+            if rt.cols:
+                rt_axes[(d.name, f.name)] = rt_time_axis(len(rt.cols), post, rt, args)
+                targets += [(rt_label(i), c) for i, c in enumerate(rt.cols, 1)]
+                if not rt_printed:   # show the column -> interval mapping once (first run)
+                    rt_printed = True
+                    order = "newest first" if args.times_are_ages else "oldest first"
+                    print(f"  Rt columns ({order} in the log) -> chronological intervals: "
+                          + ", ".join(f"{rt_label(i)}={c}" for i, c in enumerate(rt.cols, 1)))
+
+            for label, col in targets:
                 x = post[col].values
                 st = compute_stats(x, step)
                 rows.append({"directory": d.name, "file": f.name, "kind": kind,
@@ -132,7 +179,50 @@ def collect(root, args):
         print(f"  {d.name}: {n_files} run(s)")
     if not rows:
         sys.exit("No estimates collected.")
-    return pd.DataFrame(rows), pooled
+    return pd.DataFrame(rows), pooled, rt_count, rt_axes
+
+
+def rt_consistency(runs_all, pooled, rt_count, outdir):
+    """All runs that have Rt columns must have the same number of intervals.
+    Returns (runs_all, pooled, k): k = number of Rt intervals, 0 = no Rt analysis."""
+    cnt = pd.DataFrame([{"directory": d, "file": f, "n_Rt_intervals": n}
+                        for (d, f), n in rt_count.items()])
+    cnt.to_csv(outdir / "Rt_interval_counts.csv", index=False)
+    ks = sorted(set(cnt["n_Rt_intervals"]) - {0})
+    if not ks:
+        print("No Rt columns found in any run (see --rt-regex); Rt analysis skipped.")
+        return runs_all, pooled, 0
+    if len(ks) > 1:
+        print("\n" + "!" * 78)
+        print("WARNING: the runs have different numbers of Rt intervals "
+              f"{ks}. The skyline intervals cannot be compared,")
+        print("so the Rt analysis is SKIPPED (everything else continues). "
+              f"Counts per run: {outdir / 'Rt_interval_counts.csv'}")
+        print(cnt.groupby("n_Rt_intervals").size().rename("n_runs").to_string())
+        common = cnt["n_Rt_intervals"].mode().iloc[0]
+        odd = cnt[cnt["n_Rt_intervals"] != common]
+        print(f"Runs that differ from the most common count ({common}):")
+        print(odd.head(15).to_string(index=False))
+        print("!" * 78 + "\n")
+        keep = ~runs_all["parameter"].str.startswith("Rt_")
+        pooled = {key: v for key, v in pooled.items() if not key[1].startswith("Rt_")}
+        return runs_all[keep], pooled, 0
+    n_none = int((cnt["n_Rt_intervals"] == 0).sum())
+    if n_none:
+        print(f"WARNING: {n_none} run(s) have no Rt columns and are left out of the Rt "
+              f"comparison (see {outdir / 'Rt_interval_counts.csv'}).")
+    return runs_all, pooled, ks[0]
+
+
+def global_time_axis(rt_axes, k, args):
+    """One time grid for the tree-averaged skyline plots: median boundaries over all runs."""
+    axes = list(rt_axes.values())
+    if not axes or any(a["axis"] == "interval" for a in axes):
+        return {"edges": np.arange(k + 1, dtype=float), "axis": "interval",
+                "duration": np.nan, "source": "interval number only (no origin/change times)"}
+    return {"edges": np.median([a["edges"] for a in axes], axis=0), "axis": args.rt_axis,
+            "duration": float(np.median([a["duration"] for a in axes])),
+            "source": axes[0]["source"]}
 
 
 # --------------------------------------------------------------------------- #
@@ -473,6 +563,162 @@ def plot_ess(runs, kinds, pal, path, column="ESS", ylabel="ESS",
 
 
 # --------------------------------------------------------------------------- #
+# Rt: tree-averaged skylines and interval comparison
+# --------------------------------------------------------------------------- #
+def skyline_series(summary, kinds, labels, cols, pal, x):
+    """One skyline per kind from summary_by_kind: `cols` = (median, lower, upper) columns."""
+    if any(c not in summary.columns for c in cols):
+        return []
+    s = summary.set_index(["kind", "parameter"])
+    series = []
+    for kind in kinds:
+        sub = s.reindex([(kind, lab) for lab in labels])
+        med, lo, hi = (sub[c].values.astype(float) for c in cols)
+        if np.all(np.isnan(med)):
+            continue
+        n = sub["n_trees"].dropna().astype(int) if "n_trees" in sub else pd.Series(dtype=int)
+        if n.empty:
+            display = kind
+        elif n.min() == n.max():
+            display = f"{kind} ({n.max()} trees)"
+        else:
+            display = f"{kind} ({n.min()}-{n.max()} trees)"
+        series.append({"label": kind, "display": display, "color": pal[kind], "x": x,
+                       "med": med, "lo": lo, "hi": hi})
+    return series
+
+
+def plot_rt_skyline_facets(series, tl, labels, tree_pal, truth, truth_x, axis, path, title):
+    """One panel per kind: pooled posterior skyline (median, 95% HPD) with every tree's own
+    median as a thin line in the tree's colour."""
+    k = len(labels)
+    n = len(series)
+    ncols = n if n <= 2 else 2
+    nrows = int(np.ceil(n / ncols))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(5.8 * ncols, 3.9 * nrows), sharex=True,
+                             sharey=True, squeeze=False)
+    flat = axes.ravel()
+    for a, s in zip(flat, series):
+        wide = (tl[(tl["kind"] == s["label"]) & (tl["parameter"].isin(labels))]
+                .pivot(index="directory", columns="parameter", values="value")
+                .reindex(columns=labels))
+        for d, vals in wide.iterrows():
+            v = vals.values.astype(float)
+            a.step(s["x"], np.append(v, v[-1]), where="post", color=tree_pal.get(d, "0.6"),
+                   lw=0.8, alpha=0.75, zorder=2)
+        draw_skyline(a, s["x"], s["med"], s["lo"], s["hi"], color="0.25", lw=2.0, alpha=0.16,
+                     zorder=4, label="pooled posterior: median, 95% HPD")
+        if truth is not None:
+            draw_skyline(a, truth_x, truth, color="black", ls="--", lw=1.4, zorder=5,
+                         label="true Rt")
+        finish_skyline_axes(a, axis, k, x=s["x"], show_edges=True)
+        a.set_title(s.get("display", s["label"]), fontsize=10)
+    for a in flat[n:]:
+        a.set_visible(False)
+    flat[0].legend(fontsize=7, loc="best")
+    fig.suptitle(title, fontsize=10)
+    add_tree_legend(flat[n - 1], tree_pal)
+    _finish(fig, path)
+
+
+def plot_rt_paired_differences(pairs, labels, kinds, reference, pal, path):
+    """Per interval: mean tree-paired difference (kind - reference) with 95% bootstrap CI."""
+    if pairs.empty:
+        return
+    p = pairs[pairs["parameter"].isin(labels)]
+    others = [kd for kd in kinds if kd != reference and kd in set(p["kind"])]
+    if not others:
+        return
+    k = len(labels)
+    fig, ax = plt.subplots(figsize=(max(7, min(12, 0.55 * k * len(others) + 3)), 4.8))
+    for j, kd in enumerate(others):
+        sub = p[p["kind"] == kd].set_index("parameter").reindex(labels)
+        xs = np.arange(1, k + 1) + (j - (len(others) - 1) / 2) * 0.22
+        m = sub["mean_difference"].values.astype(float)
+        lo = np.clip(m - sub["difference_CI95_lower"].values.astype(float), 0, None)
+        hi = np.clip(sub["difference_CI95_upper"].values.astype(float) - m, 0, None)
+        ax.errorbar(xs, m, yerr=[lo, hi], fmt="o", ms=4.5, capsize=2.5, lw=1.2, color=pal[kd],
+                    label=kd)
+        sig = sub["wilcoxon_p"].values.astype(float) < 0.05
+        for xv, top, flag in zip(xs, sub["difference_CI95_upper"].values.astype(float), sig):
+            if flag and np.isfinite(top):
+                ax.text(xv, top, "*", ha="center", va="bottom", fontsize=11, color=pal[kd])
+    ax.axhline(0, color="red", ls="--", lw=1)
+    ax.set_xticks(range(1, k + 1))
+    ax.set_xlabel("Rt interval (1 = oldest)")
+    ax.set_ylabel(f"Rt: kind − {reference} (per tree)")
+    ax.set_title(f"Rt per interval: paired difference to '{reference}', mean and 95% bootstrap CI\n"
+                 "(* = Wilcoxon signed-rank p < 0.05)", fontsize=10)
+    ax.legend(fontsize=8, title="kind", title_fontsize=8, bbox_to_anchor=(1.01, 1),
+              loc="upper left")
+    _finish(fig, path)
+
+
+def rt_outputs(runs, tl, summary, pairs, kinds, pal, tree_pal, labels, tax, args, rdir):
+    """All Rt overview figures and the skyline table."""
+    k = len(labels)
+    truth = args.truth_rt
+    axis = tax["axis"]
+    x = skyline_x(tax["edges"], tax["duration"], axis)
+    n_trees = runs["directory"].nunique()
+
+    rt_runs = runs[runs["parameter"].isin(labels)].copy()
+    rt_runs["interval"] = rt_runs["parameter"].map({lab: i for i, lab in enumerate(labels, 1)})
+    present = [kd for kd in kinds if kd in set(rt_runs["kind"])]
+    if present:
+        plot_rt_by_interval(rt_runs, "kind", args.estimate, "box", truth,
+                            f"Rt ({args.estimate} of each run)",
+                            f"Rt per interval: {args.estimate} of every run, by kind "
+                            f"({rt_runs['directory'].nunique()} trees)",
+                            rdir / "Rt_all_intervals_by_kind.png", hue_order=present,
+                            palette=pal, showfliers=False)
+    plot_rt_paired_differences(pairs, labels, kinds, args.reference_kind, pal,
+                               rdir / "Rt_paired_differences.png")
+
+    pooled_s = skyline_series(summary, kinds, labels,
+                              ("pooled_posterior_median", "pooled_posterior_HPD95_lower",
+                               "pooled_posterior_HPD95_upper"), pal, x)
+    tree_s = skyline_series(summary, kinds, labels,
+                            ("combined_estimate", "combined_CI95_lower", "combined_CI95_upper"),
+                            pal, x)
+    grid = f"time grid: {tax['source']}"
+    if pooled_s:
+        plot_skyline_overlay(
+            pooled_s, truth, x, axis, k,
+            f"Rt skyline averaged over {n_trees} trees: posterior pooled over all runs "
+            "(median, 95% HPD)", rdir / "Rt_skyline_pooled.png", legend_title="kind", note=grid)
+        plot_rt_skyline_facets(
+            pooled_s, tl, labels, tree_pal, truth, x, axis, rdir / "Rt_skyline_pooled_by_kind.png",
+            "Rt skyline per kind: pooled posterior (grey: median, 95% HPD); coloured lines = "
+            f"per-tree medians\n{grid}")
+    if tree_s:
+        plot_skyline_overlay(
+            tree_s, truth, x, axis, k,
+            f"Rt skyline averaged over {n_trees} trees: mean of per-tree medians, "
+            "95% bootstrap CI over trees", rdir / "Rt_skyline_mean_over_trees.png",
+            legend_title="kind", note=grid)
+
+    # the numbers behind the skyline plots
+    e = tax["edges"] if axis != "interval" else np.full(k + 1, np.nan)
+    s = summary.set_index(["kind", "parameter"])
+    rows = []
+    for kind in kinds:
+        for i, lab in enumerate(labels, 1):
+            if (kind, lab) not in s.index:
+                continue
+            r = s.loc[(kind, lab)]
+            rows.append({"kind": kind, "interval": i, "parameter": lab,
+                         "t_start_since_origin": e[i - 1], "t_end_since_origin": e[i],
+                         **{c: r.get(c, np.nan) for c in (
+                             "n_trees", "n_runs", "n_runs_excluded_low_ESS", "combined_estimate",
+                             "combined_CI95_lower", "combined_CI95_upper", "between_tree_sd",
+                             "pooled_posterior_median", "pooled_posterior_HPD95_lower",
+                             "pooled_posterior_HPD95_upper", "median_ESS", "truth", "bias",
+                             "RMSE", "coverage_95HPD")}})
+    pd.DataFrame(rows).to_csv(rdir / "Rt_skyline_table.csv", index=False)
+
+
+# --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
 def main():
@@ -491,9 +737,11 @@ def main():
                          "Use '^(.*)$' to make every file its own kind.")
     ap.add_argument("--params", nargs="*", default=DEFAULT_PARAMS,
                     help="parameters to summarise (case-insensitive, prefix match); "
-                         "the first one is the focus parameter")
+                         "the first one is the focus parameter. The Rt intervals are added "
+                         "automatically")
     ap.add_argument("--truth", nargs="*", default=[], metavar="PARAM=VALUE",
-                    help="true simulated values, e.g. samplingProportion=0.05")
+                    help="true simulated values, e.g. samplingProportion=0.05 "
+                         "(Rt intervals: Rt_01=2.0, or use --truth-rt)")
     ap.add_argument("--estimate", choices=["median", "mean"], default="median",
                     help="point estimate per run (default: median)")
     ap.add_argument("--reference", default=None,
@@ -510,6 +758,7 @@ def main():
                     help="chain length used for ESS per million states: all logged states "
                          "('total', default; burn-in counts as computational cost) or only the "
                          "states kept after burn-in ('postburnin')")
+    add_rt_arguments(ap)
     args = ap.parse_args()
 
     truth = {}
@@ -521,7 +770,18 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
 
     print("Reading logs...")
-    runs_all, pooled = collect(args.root, args)
+    runs_all, pooled, rt_count, rt_axes = collect(args.root, args)
+    runs_all, pooled, k_rt = rt_consistency(runs_all, pooled, rt_count, args.output)
+    rt_labels = [rt_label(i) for i in range(1, k_rt + 1)]
+    if args.truth_rt is not None:
+        if not k_rt:
+            print("note: --truth-rt ignored (no Rt analysis)")
+            args.truth_rt = None
+        elif len(args.truth_rt) != k_rt:
+            sys.exit(f"--truth-rt has {len(args.truth_rt)} values but the runs have {k_rt} "
+                     f"Rt intervals (give them oldest first)")
+        else:
+            truth.update({lab: v for lab, v in zip(rt_labels, args.truth_rt)})
     runs_all.to_csv(args.output / "all_runs.csv", index=False)
 
     # ---- reliability filter: ESS < --min-ess => (run, parameter) is left out of comparisons
@@ -549,9 +809,18 @@ def main():
     reference = args.reference or kinds[0]
     if reference not in kinds:
         sys.exit(f"Reference kind {reference!r} not found. Kinds: {kinds}")
+    args.reference_kind = reference
     print(f"Kinds found: {kinds}  (reference: {reference})")
     pal = palette_for(kinds)
     tree_pal = tree_palette(sorted(runs_all['directory'].unique()))
+
+    rt_tax = None
+    if k_rt:
+        rt_tax = global_time_axis(rt_axes, k_rt, args)
+        grid = ("" if rt_tax["axis"] == "interval"
+                else f" {np.round(rt_tax['edges'], 3).tolist()}")
+        print(f"Rt: {k_rt} intervals per run; time grid for the averaged skylines: "
+              f"{rt_tax['source']}{grid}")
 
     tl = tree_level(runs, args.estimate)
     tl.to_csv(args.output / "tree_level_estimates.csv", index=False)
@@ -563,19 +832,22 @@ def main():
     (runs_all.groupby(["directory", "kind"]).size().unstack(fill_value=0)
      .to_csv(args.output / "runs_per_directory_and_kind.csv"))
 
-    for i, par in enumerate(args.params):
+    # per-parameter plots: the requested parameters, then every Rt interval
+    jobs = [(par, args.output / ("00_FOCUS_" + safe_name(par) if i == 0 else safe_name(par)))
+            for i, par in enumerate(args.params)]
+    jobs += [(par, args.output / "Rt" / "per_interval" / safe_name(par)) for par in rt_labels]
+    for par, sub in jobs:
         g = runs[runs["parameter"] == par]
         if g.empty:
             why = ("not found in any file" if par not in set(runs_all["parameter"])
                    else f"all runs have ESS < {args.min_ess:g}")
             print(f"  '{par}': {why}, skipped")
             continue
-        sub = args.output / ("00_FOCUS_" + safe_name(par) if i == 0 else safe_name(par))
-        sub.mkdir(exist_ok=True)
+        sub.mkdir(parents=True, exist_ok=True)
         t = truth.get(par)
         tl_g = tl[tl["parameter"] == par]
         summ_g = summary[summary["parameter"] == par]
-        pk = [k for k in kinds if k in set(g["kind"])]
+        pk = [kd for kd in kinds if kd in set(g["kind"])]
         plot_combined(tl_g, summ_g, par, pk, pal, tree_pal, t, args.estimate, sub / "combined_over_trees.png")
         plot_pooled(pooled_kept, par, pk, pal, t, sub / "pooled_posterior.png")
         plot_runs(g, par, pk, pal, tree_pal, t, args.estimate, sub / "individual_runs.png")
@@ -585,6 +857,11 @@ def main():
             plot_differences(tl_g, par, pk, reference, pairs, tree_pal, sub / "paired_difference_vs_reference.png")
         if t is not None:
             plot_truth_metrics(g, par, pk, pal, tree_pal, t, args.estimate, sub / "accuracy_and_coverage.png")
+
+    if k_rt:
+        rdir = args.output / "Rt"
+        rdir.mkdir(exist_ok=True)
+        rt_outputs(runs, tl, summary, pairs, kinds, pal, tree_pal, rt_labels, rt_tax, args, rdir)
 
     # ESS plots use ALL runs on purpose (see module docstring)
     plot_ess(runs_all, kinds, pal, args.output / "ESS_overview.png",
@@ -600,10 +877,21 @@ def main():
     if not fs.empty:
         print(f"\nFocus parameter '{focus}':")
         print(fs.drop(columns="parameter").round(5).to_string(index=False))
-    fp = pairs[pairs["parameter"] == focus]
+    fp = pairs[pairs["parameter"] == focus] if len(pairs) else pairs
     if not fp.empty:
         print(f"\nTree-paired differences vs '{reference}':")
         print(fp.drop(columns=["parameter", "reference"]).round(5).to_string(index=False))
+    if k_rt and "combined_estimate" in summary.columns:
+        rs = summary[summary["parameter"].isin(rt_labels)]
+        piv = rs.pivot(index="parameter", columns="kind", values="combined_estimate")
+        print("\nRt per interval (oldest first), mean over trees of the per-tree "
+              f"{args.estimate}:")
+        print(piv.reindex(rt_labels).round(3).to_string())
+        rp = pairs[pairs["parameter"].isin(rt_labels)] if len(pairs) else pairs
+        if not rp.empty:
+            print(f"\nRt: tree-paired differences vs '{reference}' (Wilcoxon p):")
+            print(rp.pivot(index="parameter", columns="kind", values="wilcoxon_p")
+                  .reindex(rt_labels).round(4).to_string())
     print(f"\nDone. Results in {args.output.resolve()}")
 
 

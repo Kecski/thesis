@@ -326,24 +326,36 @@ rule run_episewer:
 
 rule compute_rt:
     input:
-        script = "compute_rt.py",
+        script = "compute_rt_test.py",
         traj = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.traj",
         config = f"{base_configs_dir}/config_remaster_xml.toml"
         # ww_measurements = f"{data_dir}/wastewater/tree_{{tree_id}}/measurements.csv"
     output:
-        sections = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_true_values_sections.csv",
-        true_rt_plot = f"{data_dir}/results/rt_plots/tree_{{tree_id}}/true_rt_plot.png"
+        sections = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_true_values_sections.csv"
+        # true_rt_plot = f"{data_dir}/results/rt_plots/tree_{{tree_id}}/true_rt_plot.png"
     params:
         simulation_length = simulation_length,
         variable = "R",
         n_sections = num_sections,
         sd = 0.05, #0.05,
-        start_date = start_date
+        start_date = start_date,
+        plot_dir = f"{data_dir}/results/rt_plots/tree_{{tree_id}}"
     threads: 1
     resources:
         runtime = 60,
         mem_mb_per_cpu = lambda wildcards, attempt: 2000 + 4000 * (attempt-1)
     shell:
+        # uv run {input.script} {input.traj} \
+        #     --config {input.config} \
+        #     --sample {wildcards.tree_id} \
+        #     --sampling-stop {params.simulation_length} \
+        #     --period-end {params.simulation_length} \
+        #     --n-sections {params.n_sections} \
+        #     --start-date {params.start_date} \
+        #     --sd {params.sd} \
+        #     -o {output.sections} \
+        #     --plot {output.true_rt_plot} \
+        #     --plot-priors
         """
         uv run {input.script} {input.traj} \
             --config {input.config} \
@@ -354,8 +366,7 @@ rule compute_rt:
             --start-date {params.start_date} \
             --sd {params.sd} \
             -o {output.sections} \
-            --plot {output.true_rt_plot} \
-            --plot-priors
+            --plot-dir {params.plot_dir}
         """
 
 rule plot_priors:
@@ -386,7 +397,7 @@ rule plot_priors:
 
 rule make_beast_configs:
     input:
-        script = "make_beast_config.py",
+        script = "make_beast_config_test.py",
         config = f"{base_configs_dir}/config_beast_xml_template.toml",
         summaries_episewer = f"{data_dir}/wastewater/tree_{{tree_id}}/episewer_summary.csv",
         #summaries_true_values = f"{data_dir}/wastewater/tree_{{tree_id}}/true_values_summary.csv",
