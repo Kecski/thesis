@@ -272,31 +272,29 @@ rule simulate_wastewater_data:
     input:
         script = "wastewater_data.py",
         config = f"{base_configs_dir}/config_wastewater_data.toml",
-        tree_file = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.full.trees"
+        traj_file = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.traj"
     output:
         measurements = f"{data_dir}/wastewater/tree_{{tree_id}}/measurements.csv",
         flows = f"{data_dir}/wastewater/tree_{{tree_id}}/flows.csv",
         full_data = f"{data_dir}/wastewater/tree_{{tree_id}}/full_data.csv"
     params:
         output_dir = f"{data_dir}/wastewater",
-        tree_format = "nexus",
         sequencing_delay = sequencing_delay,
         n_days = int(simulation_length * 365.25)
     group: "wastewater"
     threads: 1
     resources:
         runtime = 60,
-        mem_mb_per_cpu = lambda wildcards, attempt: 200 + 4000 * (attempt-1)
+        mem_mb_per_cpu = lambda wildcards, attempt: 2000 + 4000 * (attempt-1)
     shell:
         """
         uv run {input.script} \
             -c {input.config} \
-            --output_dir {params.output_dir} \
-            --tree {input.tree_file} \
-            --tree_format {params.tree_format} \
-            --tree_id {wildcards.tree_id} \
-            --sequencing_delay {params.sequencing_delay} \
-            --n_days {params.n_days}
+            --output-dir {params.output_dir} \
+            --trajectory {input.traj_file} \
+            --tree-id {wildcards.tree_id} \
+            --sequencing-delay {params.sequencing_delay} \
+            --n-days {params.n_days}
         """
 
 rule run_episewer:
@@ -315,7 +313,7 @@ rule run_episewer:
     threads: 4
     resources:
         runtime = 60,
-        mem_mb_per_cpu = lambda wildcards, attempt: 200 + 4000 * (attempt-1)
+        mem_mb_per_cpu = lambda wildcards, attempt: 2000 + 4000 * (attempt-1)
     shell:
         """
         RENV_PROJECT="{params.renv}" Rscript {input.script} {input.config} \
@@ -326,10 +324,9 @@ rule run_episewer:
 
 rule compute_rt:
     input:
-        script = "compute_rt_test.py",
+        script = "compute_rt.py",
         traj = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.traj",
         config = f"{base_configs_dir}/config_remaster_xml.toml"
-        # ww_measurements = f"{data_dir}/wastewater/tree_{{tree_id}}/measurements.csv"
     output:
         sections = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_true_values_sections.csv"
         # true_rt_plot = f"{data_dir}/results/rt_plots/tree_{{tree_id}}/true_rt_plot.png"
@@ -337,7 +334,7 @@ rule compute_rt:
         simulation_length = simulation_length,
         variable = "R",
         n_sections = num_sections,
-        sd = 0.05, #0.05,
+        sd = 0.1, #0.05,
         start_date = start_date,
         plot_dir = f"{data_dir}/results/rt_plots/tree_{{tree_id}}"
     threads: 1
@@ -531,7 +528,7 @@ rule make_beast_xml:
         script = "make_beast_xml.py",
         sequences = f"{data_dir}/simulated_sequences/tree_{{tree_id}}/sequences.fasta",
         configs = f"{data_dir}/configs/tree_{{tree_id}}/config_beast_xml_{{config_type}}.toml",
-        template = "templates/beast_xmls/template_uniform_sp_prior.xml"
+        template = "templates/beast_xmls/template_uniform_st_prior_with_less_loggers.xml"
         # config_base = "configs/config_beast_xml_template.toml",
         # config_sections = "configs/{tree_id}/config_beast_xml_sections.toml",
         # config_whole = "configs/{tree_id}/config_beast_xml_whole_period.toml"
@@ -564,8 +561,8 @@ rule run_beast:
     output:
         trees = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/{{config_type}}_{{beast_seed}}-sequences.trees",
         logs = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/{{config_type}}_{{beast_seed}}.log",
-        typed_trees = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/{{config_type}}_{{beast_seed}}.sequences.typed.trees",
-        typed_node_trees = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/{{config_type}}_{{beast_seed}}.sequences.typed.node.trees",
+        # typed_trees = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/{{config_type}}_{{beast_seed}}.sequences.typed.trees",
+        # typed_node_trees = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/{{config_type}}_{{beast_seed}}.sequences.typed.node.trees",
         state = f"{data_dir}/beast_reconstructions/tree_{{tree_id}}/{{config_type}}_{{beast_seed}}.xml.state"
     params:
         used_prefix = beast_used_prefix
@@ -575,6 +572,8 @@ rule run_beast:
         mem_mb_per_cpu = lambda wildcards, attempt: 4000 * attempt,
         used_seed = lambda wildcards, attempt: int(wildcards.beast_seed) + SEED_STRIDE * (attempt-1)
     shell:
+        # mv {params.used_prefix}.sequences.typed.trees       {output.typed_trees}
+            # mv {params.used_prefix}.sequences.typed.node.trees  {output.typed_node_trees}
         """
         beast \
             -overwrite \
@@ -588,8 +587,6 @@ rule run_beast:
         if [ "{resources.used_seed}" != "{wildcards.beast_seed}" ]; then
             mv {params.used_prefix}-sequences.trees             {output.trees}
             mv {params.used_prefix}.log                         {output.logs}
-            mv {params.used_prefix}.sequences.typed.trees       {output.typed_trees}
-            mv {params.used_prefix}.sequences.typed.node.trees  {output.typed_node_trees}
             mv {params.used_prefix}.xml.state                   {output.state}
         fi
         echo {resources.used_seed} > {output.logs}.seed

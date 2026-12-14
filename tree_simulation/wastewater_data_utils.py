@@ -1,10 +1,10 @@
 """
-Utilities to simulate wastewater measurements from a FULL phylogeny
-(every infection is a lineage in the tree).
+Utilities to simulate wastewater measurements from a simulation TRAJECTORY
+(every infection is a transmission event in the trajectory).
 
 Generative chain:
 
-  full phylogeny --> infection times (days) --> daily incidence I_t
+  trajectory file --> infection times (days) --> daily incidence I_t
       --> shedding (kernel x per-person load multiplier)
       --> sewer decay + transport delay
       --> concentration = load / flow
@@ -14,60 +14,107 @@ Generative chain:
 All default parameter values are PLACEHOLDERS: replace them with the values
 from the paper / your pathogen.
 
-Requirements: numpy, pandas, scipy, biopython (for reading trees)
+Requirements: numpy, pandas, scipy
 """
+import io
+import os
 from dataclasses import dataclass
-from typing import Dict, Optional, Union
+from typing import Optional, Union
 
 import numpy as np
 import pandas as pd
 from scipy import stats
-from Bio import Phylo
 
 
 # --------------------------------------------------------------------------
-# 1. Phylogeny -> infection times -> daily incidence
+# 1. Trajectory -> infection times -> daily incidence
 # --------------------------------------------------------------------------
-def infection_times_from_tree(tree: Union[str, "Bio.Phylo.BaseTree.Tree"],
-                              root_day: float = 0.0,
-                              mode: str = "transmission_nodes",
-                              include_index_case: bool = True,
-                              fmt: str = "newick",
-                              branch_length_unit_days: float = 365.25
-                              ) -> np.ndarray:
+TRAJ_COLUMNS = ["Sample", "t", "population", "index", "value"]
+
+
+def _first_line_at_or_after(f, pos: int, data_start: int):
+    """Offset and Sample id of the first complete line starting at or after `pos`."""
+    if pos > data_start:
+        f.seek(pos - 1)
+        f.readline()                      # finish the line containing byte pos-1
+    else:
+        f.seek(data_start)
+    start = f.tell()
+    line = f.readline()
+    if not line:
+        return start, None
+    return start, int(line.split(b"\t", 1)[0])
+
+
+def _lower_bound(f, size: int, data_start: int, sample: int) -> int:
+    """Byte offset of the first line whose Sample is >= `sample` (binary search)."""
+    lo, hi = data_start, size
+    while lo < hi:
+        mid = (lo + hi) // 2
+        _, s = _first_line_at_or_after(f, mid, data_start)
+        if s is None or s >= sample:
+            hi = mid
+        else:
+            lo = mid + 1
+    start, _ = _first_line_at_or_after(f, lo, data_start)
+    return start
+
+
+def read_sample_block(path: str, sample: int) -> bytes:
     """
-    Extract one infection time per infected individual from a full,
-    time-scaled phylogeny.
+    Raw bytes of all trajectory rows of one Sample, without reading the rest
+    of the file. The file must be sorted by Sample (rows of one Sample
+    contiguous), as written by the simulator.
+    """
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        header = f.readline()
+        if header.decode().strip().split("\t") != TRAJ_COLUMNS:
+            raise ValueError(f"'{path}' is not a trajectory file: expected the "
+                             f"header {TRAJ_COLUMNS}, found {header[:80]!r}")
+        data_start = f.tell()
+        a = _lower_bound(f, size, data_start, sample)
+        b = _lower_bound(f, size, data_start, sample + 1)
+        if b <= a:
+            raise ValueError(f"Sample {sample} not found in '{path}' "
+                             f"(rows must be sorted by Sample)")
+        f.seek(a)
+        return f.read(b - a)
+
+
+def infection_times_from_trajectory(path: str,
+                                    sample: int,
+                                    root_day: float = 0.0,
+                                    include_index_case: bool = True,
+                                    branch_length_unit_days: float = 365.25
+                                    ) -> np.ndarray:
+    """
+    One infection time per infected individual, from the trajectory of one
+    simulation.
+
+    Every increase of the population `I` is a new infection (a transmission
+    event); the first row (I: 0 -> 1) is the index case. Only the `I` rows
+    are used.
+
+    Day `root_day` is the first transmission event, and the index case is
+    placed there too.
 
     Parameters
     ----------
-    tree : str or Bio.Phylo tree
-        Path to a tree file, or an already-loaded Bio.Phylo tree. Branch
-        lengths must be time-scaled, in the unit given by
-        `branch_length_unit_days`.
+    path : str
+        Trajectory file with columns Sample, t, population, index, value,
+        sorted by Sample.
+    sample : int
+        Value of the `Sample` column to use.
     root_day : float
-        Day on the simulation axis assigned to the root of the tree
-        (default 0, i.e. the tree start is day 0 and corresponds to
-        `start_date` in `simulate_wastewater`). All other node times are
-        root_day + their distance from the root, in days.
-    mode : {"transmission_nodes", "tip_parent"}
-        How infections are read from the tree.
-
-        - "transmission_nodes": every internal node is a transmission event
-          creating a new infection (a node with k children creates k-1 new
-          infections, so a binary node creates 1). Use this for trees from a
-          birth-death / transmission process where branching = transmission.
-        - "tip_parent": every tip is one infected host, and its infection
-          time is the time of its parent node (where its branch splits off).
+        Day on the simulation axis assigned to the first transmission event
+        (default 0).
     include_index_case : bool
-        Only for mode="transmission_nodes". If True, one extra infection at
-        the root time is added for the index case.
-    fmt : str
-        Tree file format understood by Bio.Phylo (default "newick";
-        also e.g. "nexus", "phyloxml").
+        If True, one extra infection at day `root_day` is added for the index
+        case.
     branch_length_unit_days : float
-        Number of days per branch-length unit: 365.25 if the tree is in
-        years (default), 30.44 for months, 7 for weeks, 1 for days.
+        Number of days per time unit of the trajectory column `t`: 365.25 if
+        t is in years (default), 30.44 for months, 7 for weeks, 1 for days.
 
     Returns
     -------
@@ -75,44 +122,41 @@ def infection_times_from_tree(tree: Union[str, "Bio.Phylo.BaseTree.Tree"],
         Infection times in days, one entry per infection (may be
         fractional).
     """
-    if isinstance(tree, str):
-        tree = Phylo.read(tree, fmt)
+    block = read_sample_block(path, sample)
+    df = pd.read_csv(io.BytesIO(block), sep="\t", header=None, names=TRAJ_COLUMNS,
+                     usecols=["Sample", "t", "population", "value"],
+                     dtype={"Sample": np.int64, "t": np.float64,
+                            "population": "category", "value": np.float64})
+    del block
+    if not (df["Sample"].to_numpy() == sample).all():
+        raise ValueError(f"'{path}' is not sorted by Sample")
+    m = (df["population"] == "I").to_numpy()
+    t = df["t"].to_numpy()[m]
+    n_infected = df["value"].to_numpy()[m]
+    del df
 
-    depths = tree.depths()  # distance from root; needs branch lengths
-    depths = {c: d * branch_length_unit_days for c, d in depths.items()}
-
-    def abs_time(clade):
-        return root_day + depths[clade]
-
-    if mode == "transmission_nodes":
-        times = []
-        for node in tree.get_nonterminals():
-            times += [abs_time(node)] * (len(node.clades) - 1)
-        if include_index_case:
-            times.append(abs_time(tree.root))
-        return np.array(times)
-
-    if mode == "tip_parent":
-        parent: Dict = {}
-        for node in tree.find_clades(order="level"):
-            for child in node.clades:
-                parent[child] = node
-        return np.array([abs_time(parent[t]) for t in tree.get_terminals()
-                         if t in parent])
-
-    raise ValueError("mode must be 'transmission_nodes' or 'tip_parent'")
+    new = np.diff(n_infected, prepend=0.0)        # +1 at each new infection
+    n_new = np.where(new > 0, new, 0).astype(np.int64)
+    if n_new.sum() < 2:
+        raise ValueError(f"Sample {sample}: no transmission event in '{path}'")
+    births = np.repeat(t, n_new)[1:]              # [0] is the index case at t = 0
+    times = births - births[0]                    # day 0 = first transmission event
+    if include_index_case:
+        times = np.append(times, 0.0)
+    return root_day + times * branch_length_unit_days
 
 
 def daily_incidence(infection_times: np.ndarray,
                     n_days: int,
                     start_day: Optional[int] = None) -> np.ndarray:
     """
-    Count infections per day (exact; no thinning, since the tree is full).
+    Count infections per day (exact; no thinning, since every infection is
+    in the trajectory).
 
     Parameters
     ----------
     infection_times : np.ndarray
-        Infection times in days, e.g. from `infection_times_from_tree`.
+        Infection times in days, e.g. from `infection_times_from_trajectory`.
     n_days : int
         Length of the simulated time axis (days).
     start_day : int, optional
@@ -283,7 +327,7 @@ def simulate_wastewater(incidence: np.ndarray,
         Number of new infections per day (index 0 = `start_date`).
     start_date : str or pd.Timestamp
         Calendar date of the first entry of `incidence`, e.g. "2020-03-01".
-        With `root_day=0`, this is the date of the tree root.
+        With `root_day=0`, this is the date of the first transmission event.
     p : WastewaterParams, optional
         Model parameters; defaults to `WastewaterParams()`.
     seed : int, optional
