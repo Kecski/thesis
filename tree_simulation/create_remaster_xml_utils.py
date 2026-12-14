@@ -379,11 +379,20 @@ def write_single_tree_for_wastewater_xml(file_path: str,
     """
     sequencing_delay_in_years = sequencing_delay / 365.25
     end_of_simulation = max_time + sequencing_delay_in_years
+    
+    death_rate.append(sampling_rate[-1] + death_rate[-1])
+    if change_times_death is not None:
+        change_times_death.append(max_time)
+    else:
+        change_times_death = [max_time]
+        
     sampling_rate.append(0)
     if change_times_sampling is not None:
         change_times_sampling.append(max_time)
     else:
         change_times_sampling = [max_time]
+    
+    
     
     populations = [initialize_population("I", init_pop), 
                    initialize_sample_population("sampled", 0),

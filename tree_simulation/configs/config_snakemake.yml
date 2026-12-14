@@ -1,5 +1,5 @@
 # Input/Output Parameters
-data_dir: "data_test_pipeline_2"
+data_dir: "data_test_pipeline_3"
 base_configs_dir: "configs"
 
 remaster_output_name: "sim"
