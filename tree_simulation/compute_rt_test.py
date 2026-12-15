@@ -9,7 +9,9 @@ sir          S + I -> 2I (per-pair rate beta), I -> removed (gamma),
              I -> sampled + removed (psi).
                  R_t         = beta(t) * S(t) / (gamma(t) + psi(t))
                  growth_rate = beta(t) * S(t) - gamma(t) - psi(t)
-             S(t) comes from the trajectory, so the .traj file is required.
+             S(t) comes from the trajectory, so the .traj file is required. These formulas
+             give the expected R_t; the section values in section mode are counted from the
+             events of the trajectory instead (see "Counting the events of a trajectory").
 
 birth_death  births with rate lambda, deaths with rate mu, sampling (with removal) with
              rate psi; each may change at specific times (birth-death skyline).
@@ -17,8 +19,9 @@ birth_death  births with rate lambda, deaths with rate mu, sampling (with remova
                  growth_rate = lambda(t) - mu(t) - psi(t)
              The rates alone give R_t, but a simulated tree is one random draw, so what
              happened in it differs from the rates. If a .traj is given, the section means
-             are therefore taken from the events in the trajectory (see "Birth-death with a
-             trajectory" below); without one, or with --rates-only, they come from the rates.
+             are therefore taken from the events in the trajectory (see "Counting the events
+             of a trajectory" below); without one, or with --rates-only, they come from the
+             rates.
              --period-end is required: it is the length of the examined period in years.
 
 The model is taken from --model, or else from the config's  type = "sir" / "birth_death";
@@ -78,25 +81,40 @@ Several trajectories in one file (sir)
 The id in the "Sample" column selects the trajectory; --sample ID (default 0) picks it.
 Only that trajectory is used for everything, so samples are never mixed.
 
-Birth-death with a trajectory
------------------------------
-A birth-death .traj has no S, only I (plus removed / sampled). Every jump of I is one event:
-I +1 is a birth, I -1 without a new sampled is a death, I -1 with sampled +1 is a sampling.
-In each section the script counts them and reports the realized values
+Counting the events of a trajectory (birth_death with a .traj; sir in section mode)
+-----------------------------------------------------------------------------------
+A simulation is one random draw, so what happened in it differs from what the rates say. In
+each section the script therefore counts the events in the trajectory and reports the
+realized values
     R           = births / (deaths + samplings)
     growth_rate = (births - deaths - samplings) / integral of I dt
-i.e. lambda / (mu + psi) and lambda - mu - psi with every rate estimated from that section
-alone. These go into the mean column. The rates (config / command line) still draw the
-step curve in --plot, with the realized section means on top, and are printed next to each
-section on stderr together with the event counts. Notes:
+These go into the mean column. Every jump of the logged trajectory is one event:
+    birth_death:  birth = I +1;  death = I -1 without a new sampled;  sampling = I -1 with
+                  sampled +1.
+    sir:          infection (the births) = S -1 and I +1;  removal (the deaths) = I -1 and
+                  removed +1 without a new sampled;  sampling = I -1 with sampled +1.
+For birth_death this is lambda / (mu + psi) and lambda - mu - psi with every rate estimated
+from that section alone. For sir the infection rate per infected is beta * S, which falls as
+S does, so R is the average of beta * S(t) / (gamma + psi) over the section weighted by the
+number of infecteds I(t) (it is not the time-weighted mean of the old S(t) formula).
+The rates (config / command line) still draw the step curve in --plot (sir: the curve from
+S(t)), with the realized section means on top, and the counts are printed next to each
+section on stderr together with the value the rates (and S(t)) give. Notes:
   * Few events make a noisy section; the counts show how much to trust it. R is empty (nan)
-    where a section has no deaths or samplings, growth_rate where it has no infecteds.
+    where a section has no deaths/removals or samplings, growth_rate where it has no
+    infecteds.
   * The trajectory must be logged at every event. If jumps other than single births /
-    deaths / samplings are found, a warning says how many were missed.
-  * --estimate also works here (rates per change-time interval from the trajectory, when
-    they are not given). --rates-only brings back the old behaviour (means from the rates).
-  * --timepoints-out (or the CSV without --n-sections) gets the columns n_births, n_deaths,
-    n_samplings, exposure, Rt_realized and growth_rate_realized per constant-rate interval.
+    infections / deaths / removals / samplings are found, a warning says how many were
+    missed.
+  * --estimate also works (rates per change-time interval from the trajectory, when they are
+    not given). --rates-only brings back the old behaviour: birth_death takes the means from
+    the rates alone, sir takes the time-weighted means of beta * S(t) / (gamma + psi).
+  * birth_death: --timepoints-out (or the CSV without --n-sections) gets the columns
+    n_births, n_deaths, n_samplings, exposure, Rt_realized and growth_rate_realized per
+    constant-rate interval. sir keeps its table per logged time point (the counts per
+    interval and section are on stderr).
+  * Without --n-sections sir has no sections: the table per logged time point and the curve
+    from S(t) are as before.
 
 Section averages and the plot (both models, in the same run)
 ------------------------------------------------------------
@@ -146,19 +164,16 @@ Output columns:  section (section_1, ...), variable (R / growth_rate), start_dat
         Rt_and_I.png                  R_t above I, two panels on one time axis (named
                                       growth_rate_and_I.png with --variable growth_rate)
         susceptible_S.png, removed_R.png, SIR.png      (sir only; SIR.png has S, I, R)
-        Rt_given.png                  R_t implied by the rates alone (sir: with S = N, i.e.
-                                      beta * N / (gamma + psi); birth_death: lambda /
-                                      (mu + psi)), section means on top
-        Rt_from_trajectory.png        R_t calculated from the trajectory (sir: beta * S(t) /
-                                      (gamma + psi); birth_death: realized births / (deaths +
-                                      samplings) per constant-rate interval), same section
-                                      means on top
-      (growth_rate_given.png / growth_rate_from_trajectory.png with --variable growth_rate;
-      the section means are the CSV's mean column; without --n-sections there are none.
-      With --rates-only the from_trajectory plot is skipped.)
+        Rt_given.png                  the given R_t over time with the section means on top
+                                      (the CSV's mean column; none without --n-sections).
+                                      birth_death: lambda / (mu + psi) from the rates, a step
+                                      curve; sir: beta * S(t) / (gamma + psi) at every logged
+                                      time point, i.e. the R_t curve of the epidemic
+      (growth_rate_given.png with --variable growth_rate)
     In the population plots the whole trajectory is drawn and a vertical line marks
-    --period-end if given; the two R_t plots look like --plot and stop at --period-end. The
-    x axis follows --start-date like --plot does. Dotted lines mark rate change times.
+    --period-end if given; the R_t plot looks like --plot and stops at the end of the
+    examined period. The x axis follows --start-date like --plot does. Dotted lines mark rate
+    change times.
     The plotted populations are also written to DIR/stats/ as tables with two columns:
         infected_I.csv, sampled.csv, removed_R.csv (sir only)      columns: date, size
     One row per logged time point, date with the time of day (YYYY-MM-DD HH:MM:SS; if several
@@ -409,22 +424,6 @@ def interval_means(tab, col, edges):
         if dur.sum() > 0:
             res[k] = np.sum(dur * v) / dur.sum()
     return res
-
-
-def given_curve(rates, breakpoints, n_pop=None):
-    """R and growth rate implied by the rates alone, as a step function between breakpoints.
-
-    birth_death (n_pop None): lambda / (mu + psi) and lambda - mu - psi.
-    sir (n_pop = population size): the per-capita birth rate is beta * n_pop, i.e. the value
-    R_t has while everybody is still susceptible (S = N); the trajectory is not used.
-    Breakpoints must include every change time so that the rates are constant inside."""
-    bp = np.asarray(breakpoints, dtype=float)
-    mid = (bp[:-1] + bp[1:]) / 2
-    birth = rates["beta"].at(mid) * (1.0 if n_pop is None else n_pop)
-    out = rates["gamma"].at(mid) + rates["psi"].at(mid)
-    R = np.divide(birth, out, out=np.full(len(mid), np.nan), where=out > 0)
-    return pd.DataFrame({"t_start": bp[:-1], "t_end": bp[1:], "Rt": R,
-                         "growth_rate": birth - out})
 
 
 CONFIG_KEYS = {  # script rate -> (values key, change-times key) in the simulation config
@@ -863,7 +862,7 @@ def main():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("traj", nargs="?",
                    help=".traj file (required for sir; for birth_death it gives the realized "
-                        "section estimates, see --rates-only)")
+                        "section values, see --rates-only)")
     p.add_argument("--model", choices=MODELS,
                    help="sir or birth_death (default: the config's 'type', else sir)")
     aliases = {"beta": ("--birth", "per-pair infection rate for sir (the remaster reaction "
@@ -891,11 +890,13 @@ def main():
                         "change time at T is taken as given)")
     p.add_argument("--estimate", action="store_true",
                    help="estimate every rate whose values are not given, per interval, from "
-                        "the trajectory (sir; birth_death if a .traj is given)")
+                        "the trajectory (sir; birth_death if a .traj is given). The section "
+                        "values themselves are counted from the events either way")
     p.add_argument("--rates-only", action="store_true",
-                   help="birth_death: take the section means from the rates alone, as before, "
-                        "instead of from the events in the .traj (the trajectory is then only "
-                        "used for --plot-dir)")
+                   help="take the section means from the rates instead of from the events in "
+                        "the .traj: birth_death from the rates alone (the trajectory is then "
+                        "only used for --plot-dir), sir the time-weighted means of "
+                        "beta * S(t) / (gamma + psi)")
     p.add_argument("--no-change-rows", action="store_true",
                    help="sir only: do not insert extra output rows at the change times")
     p.add_argument("--susceptible", default="S", help="susceptible population name (default S)")
@@ -949,9 +950,9 @@ def main():
     p.add_argument("--plot-dir", metavar="DIR",
                    help="folder (created if needed) for the trajectory plots: infected_I.png, "
                         "sampled.png, Rt_and_I.png (R_t, or growth_rate_and_I.png, above I), "
-                        "Rt_given.png and Rt_from_trajectory.png (R_t from the rates alone "
-                        "and from the trajectory, section means on top) and, for sir, "
-                        "susceptible_S.png, removed_R.png and SIR.png. The plotted populations "
+                        "Rt_given.png (the given R_t over time, section means on top: from "
+                        "the rates for birth_death, beta * S(t) / (gamma + psi) for sir) and, "
+                        "for sir, susceptible_S.png, removed_R.png and SIR.png. The plotted populations "
                         "are also saved as date,size tables in DIR/stats/ (infected_I.csv, "
                         "sampled.csv, and for sir removed_R.csv). Needs the .traj file")
     a = p.parse_args()
@@ -1047,8 +1048,15 @@ def main():
         if a.traj and a.rates_only:
             print("Note: --rates-only, so the section means come from the rates and not "
                   "from the events in the trajectory.", file=sys.stderr)
-    use_traj = model == "birth_death" and w is not None and not a.rates_only   # birth_death only
-    tr = transitions(w, model) if use_traj else None      # sir: built below, only if needed
+    elif a.rates_only and section_mode:
+        print("Note: --rates-only, so the section means are time-weighted means of beta * S(t) / "
+              "(gamma + psi) and not calculated from the events in the trajectory.",
+              file=sys.stderr)
+    # Section values from the events (counts) of the trajectory: always for birth_death with a
+    # .traj, for sir in section mode; --rates-only switches both back to the rates.
+    sir_counts = model == "sir" and section_mode and not a.rates_only
+    use_traj = (model == "birth_death" and w is not None and not a.rates_only) or sir_counts
+    tr = transitions(w, model) if use_traj else None      # else built below, only if needed
 
     # ---- rates: command line > config > (estimation) ---------------------------
     spec, source = {}, {}
@@ -1197,16 +1205,8 @@ def main():
         if t_lo > 0:
             bp_plot = np.concatenate([[0.0], plot_changes, [horizon]])
             tab_plot = bd_intervals(rates, bp_plot)
-            if use_traj:
-                tab_plot["Rt_realized"], tab_plot["growth_rate_realized"] = realized(
-                    window_stats(tr, bp_plot))
         plot_x = np.append(tab_plot["t_start"].to_numpy(), horizon)
         plot_y = np.append(tab_plot[var_col].to_numpy(), tab_plot[var_col].iloc[-1])
-        calc = None                          # the curve computed from the trajectory, if any
-        if use_traj:                         # realized value per constant-rate interval
-            real = tab_plot["Rt_realized" if a.variable == "R" else "growth_rate_realized"]
-            calc = (plot_x, np.append(real.to_numpy(), real.iloc[-1]),
-                    "realized, per constant-rate interval")
     else:
         # ---- SIR: R_t from the trajectory --------------------------------------------
         # Section means need a row at every change time to be exact, so section mode always adds them.
@@ -1227,8 +1227,26 @@ def main():
                       f"the end of the examined period (t={t_hi:.4f}); sections beyond that "
                       f"are empty.", file=sys.stderr)
             edges = np.linspace(t_lo, t_hi, a.n_sections + 1)
-            means = section_means(w, var_col, edges)[0]
-            write_sections(out_path, edges, means, a.variable, sec_dates, a.sd)
+            means = section_means(w, var_col, edges)[0]         # beta * S(t) / (gamma + psi)
+            notes = None
+            if sir_counts:
+                # What actually happened in each section: infections, removals and samplings
+                # give R = infections / (removals + samplings) (same as for birth_death).
+                nominal = means
+                st = window_stats(tr, edges)
+                r_real, g_real = realized(st)
+                means = r_real if a.variable == "R" else g_real
+                n_jumps = int(np.sum(tr["changed"] & (tr["t1"] >= t_lo) & (tr["t1"] < t_hi)))
+                n_other = int(st["n_unclassified"].sum())
+                if n_other:
+                    print(f"WARNING: {n_other} of {n_jumps} changes of the trajectory in the "
+                          f"examined period are not a single infection, removal or sampling "
+                          f"(is the trajectory logged at every event?); the counts miss them.",
+                          file=sys.stderr)
+                notes = [f"({int(st['n_beta'][k])} infections, {int(st['n_gamma'][k])} removals, "
+                         f"{int(st['n_psi'][k])} samplings; from the rates and S(t): "
+                         f"{fmt(nominal[k])})" for k in range(len(means))]
+            write_sections(out_path, edges, means, a.variable, sec_dates, a.sd, notes)
             if a.timepoints_out:
                 ensure_parent(a.timepoints_out)
                 w[cols].to_csv(a.timepoints_out, index=False)
@@ -1251,7 +1269,6 @@ def main():
             print(f"Sample {s}: R_t starts at {d['Rt'].iloc[0]:.3f}; crosses 1 at "
                   f"{'; '.join(msgs)}{more}", file=sys.stderr)
         plot_x, plot_y, plot_changes = w["t"].to_numpy(), w[var_col].to_numpy(), change_times
-        calc = (plot_x, plot_y, "from the trajectory (uses S(t))")
 
     # ---- plots ----------------------------------------------------------------
     has_start = a.start_date is not None
@@ -1261,10 +1278,10 @@ def main():
               + (" and the files in stats/ have a 'time' column instead of 'date'."
                  if a.plot_dir else "."), file=sys.stderr)
     delay = a.sequencing_delay
+    mean_label = "section mean (from trajectory)" if use_traj else "section mean"
     if a.plot:
         make_plot(a.plot, plot_x, plot_y, a.variable, x0, has_start, xmax, plot_changes, edges,
-                  means, prior_sd=a.sd if a.plot_priors else None,
-                  mean_label="section mean (from trajectory)" if use_traj else "section mean",
+                  means, prior_sd=a.sd if a.plot_priors else None, mean_label=mean_label,
                   delay=delay, period_end=a.period_end)
     if a.plot_dir:
         make_population_plots(a.plot_dir, w, model, a.sample, x0, has_start, a.period_end,
@@ -1272,34 +1289,16 @@ def main():
         save_population_stats(a.plot_dir, w, model, x0, has_start, has_sampled, change_times,
                               delay)
 
-        # Two R_t plots, each with the section means (the CSV's mean column) highlighted:
-        #   *_given.png            what the rates alone imply (sir: with S = N)
-        #   *_from_trajectory.png  what the trajectory gives (sir: beta * S(t) / (gamma + psi);
-        #                          birth_death: births / (deaths + samplings) per rate interval)
-        horizon = t_hi if t_hi is not None else float(w["t"].max())
-        inside = change_times[(change_times > 0) & (change_times < horizon)]
-        n_pop = None
-        if model == "sir":
-            n_pop = cfg_n if cfg_n is not None else float(w[["S", "I", "removed"]].iloc[0].sum())
-        given = given_curve(rates, np.concatenate([[0.0], inside, [horizon]]), n_pop)
-        gx = np.append(given["t_start"].to_numpy(), horizon)
-        gy = np.append(given[var_col].to_numpy(), given[var_col].iloc[-1])
+        # The R_t plot of the folder: the given R_t over time (birth_death: lambda / (mu + psi)
+        # from the rates; sir: beta * S(t) / (gamma + psi) at every logged time point) with the
+        # section means (the CSV's mean column) highlighted.
         name = "Rt" if a.variable == "R" else "growth_rate"
         vlab = "$R_t$" if a.variable == "R" else "growth rate"
-        what = ("rates alone, with S = N" if model == "sir" else "rates alone")
-        make_plot(Path(a.plot_dir) / f"{name}_given.png", gx, gy, a.variable, x0, has_start,
-                  xmax, inside, edges, means, curve_label=f"{vlab} given by the rates",
-                  title=f"{vlab} implied by the {what}", delay=delay,
-                  period_end=a.period_end)
-        if calc is not None:
-            make_plot(Path(a.plot_dir) / f"{name}_from_trajectory.png", calc[0], calc[1],
-                      a.variable, x0, has_start, xmax, plot_changes, edges, means,
-                      curve_label=f"{vlab} {calc[2]}",
-                      title=f"{vlab} calculated from trajectory {a.sample}", delay=delay,
-                      period_end=a.period_end)
-        else:
-            print(f"Note: {name}_from_trajectory.png is skipped: with --rates-only no value "
-                  f"is calculated from the trajectory.", file=sys.stderr)
+        given = "the rates and S(t)" if model == "sir" else "the rates"
+        make_plot(Path(a.plot_dir) / f"{name}_given.png", plot_x, plot_y, a.variable, x0,
+                  has_start, xmax, plot_changes, edges, means, mean_label=mean_label,
+                  curve_label=f"{vlab} given by {given}", title=f"{vlab} given by {given}",
+                  delay=delay, period_end=a.period_end)
 
 
 if __name__ == "__main__":

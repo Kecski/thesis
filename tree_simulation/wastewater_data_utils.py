@@ -96,8 +96,8 @@ def infection_times_from_trajectory(path: str,
     event); the first row (I: 0 -> 1) is the index case. Only the `I` rows
     are used.
 
-    Day `root_day` is the first transmission event, and the index case is
-    placed there too.
+    Day `root_day` is the start of the simulation (trajectory time t = 0),
+    which is also when the index case is infected.
 
     Parameters
     ----------
@@ -107,11 +107,11 @@ def infection_times_from_trajectory(path: str,
     sample : int
         Value of the `Sample` column to use.
     root_day : float
-        Day on the simulation axis assigned to the first transmission event
-        (default 0).
+        Day on the simulation axis assigned to the start of the simulation,
+        t = 0 (default 0).
     include_index_case : bool
-        If True, one extra infection at day `root_day` is added for the index
-        case.
+        If True (default), the index case (infected at t = 0) is counted as an
+        infection; if False it is left out.
     branch_length_unit_days : float
         Number of days per time unit of the trajectory column `t`: 365.25 if
         t is in years (default), 30.44 for months, 7 for weeks, 1 for days.
@@ -137,12 +137,11 @@ def infection_times_from_trajectory(path: str,
 
     new = np.diff(n_infected, prepend=0.0)        # +1 at each new infection
     n_new = np.where(new > 0, new, 0).astype(np.int64)
-    if n_new.sum() < 2:
-        raise ValueError(f"Sample {sample}: no transmission event in '{path}'")
-    births = np.repeat(t, n_new)[1:]              # [0] is the index case at t = 0
-    times = births - births[0]                    # day 0 = first transmission event
-    if include_index_case:
-        times = np.append(times, 0.0)
+    times = np.repeat(t, n_new)                   # [0] is the index case (t = 0)
+    if len(times) == 0:
+        raise ValueError(f"Sample {sample}: no infection in '{path}'")
+    if not include_index_case:
+        times = times[1:]
     return root_day + times * branch_length_unit_days
 
 
@@ -327,7 +326,7 @@ def simulate_wastewater(incidence: np.ndarray,
         Number of new infections per day (index 0 = `start_date`).
     start_date : str or pd.Timestamp
         Calendar date of the first entry of `incidence`, e.g. "2020-03-01".
-        With `root_day=0`, this is the date of the first transmission event.
+        With `root_day=0`, this is the date the simulation starts (t = 0).
     p : WastewaterParams, optional
         Model parameters; defaults to `WastewaterParams()`.
     seed : int, optional

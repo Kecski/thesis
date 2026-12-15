@@ -396,11 +396,12 @@ def write_single_tree_for_wastewater_xml(file_path: str,
     
     populations = [initialize_population("I", init_pop), 
                    initialize_sample_population("sampled", 0),
-                   initialize_sample_population("removed", 0)]
+                   initialize_sample_population("removed", 0),
+                   initialize_sample_population("extant", 1)]
     reactions = [create_reaction(birth_rate, "I", "2I", change_times_birth), 
                  create_reaction(death_rate, "I", "removed", change_times_death), 
                  create_reaction(sampling_rate, "I", "sampled + removed", change_times_sampling)]
-    punctual_reactions = [create_punctual_reaction([1.0], [end_of_simulation], "I", "removed")]
+    punctual_reactions = [create_punctual_reaction([1.0], [end_of_simulation], "I", "extant + removed")]
     
     with open(file_path, "w") as f:
         f.write('<beast version="2.0" namespace="beast.base.inference:beast.base.inference.parameter:remaster">\n')
@@ -490,11 +491,12 @@ def write_sir_tree_for_wastewater_xml(file_path: str,
     populations = [initialize_population("S", population_size - init_pop),
                    initialize_population("I", init_pop), 
                    initialize_sample_population("sampled", 0),
-                   initialize_sample_population("removed", 0)]
+                   initialize_sample_population("removed", 0),
+                   initialize_sample_population("extant", 0)]
     reactions = [create_reaction(adjusted_birth_rate, "S + I", "2I", change_times_birth), 
                  create_reaction(death_rate, "I", "removed", change_times_death), 
                  create_reaction(sampling_rate, "I", "sampled + removed", change_times_sampling)]
-    punctual_reactions = [create_punctual_reaction([1.0], [end_of_simulation], "I", "removed")]
+    punctual_reactions = [create_punctual_reaction([1.0], [end_of_simulation], "I", "extant + removed")]
     
     with open(file_path, "w") as f:
         f.write('<beast version="2.0" namespace="beast.base.inference:beast.base.inference.parameter:remaster">\n')

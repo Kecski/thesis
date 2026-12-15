@@ -17,6 +17,7 @@ n_sims = config.get("n_sims", 1)
 simulation_length = config.get("simulation_length", 1.0)
 sequencing_delay = config.get("sequencing_delay", 0)
 tree_distance_prefix = config.get("tree_distance_prefix", "out")
+process_length = simulation_length + sequencing_delay / 365.25
 
 # Loading the parameter for the start date of the simulated epidemic
 with open(f"{base_configs_dir}/config_sequence_mutation.toml", "rb") as f:
@@ -122,6 +123,7 @@ rule all:
 rule create_remaster_xml:
     input:
         script = "create_remaster_xml.py",
+        utils = "create_remaster_xml_utils.py",
         config = f"{base_configs_dir}/config_remaster_xml.toml"
     output:
         xml = f"{data_dir}/remaster_trees/{remaster_output_name}.xml",
@@ -318,7 +320,6 @@ rule get_tree_sizes:
     params:
         output_sampled = f"{data_dir}/remaster_trees/logs/sampled_tree_sizes.csv",
         output_full = f"{data_dir}/remaster_trees/logs/full_tree_sizes.csv"
-    group: "remaster"
     threads: 1
     resources:
         runtime = 5,
@@ -339,8 +340,10 @@ rule get_tree_sizes:
 rule mutate_sequences:
     input:
         script = "sequence_mutation.py",
+        utils = "sequence_mutation_utils.py",
         config = f"{base_configs_dir}/config_sequence_mutation.toml",
         tree_file = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.sampled.trees",
+        traj_file = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.traj",
         root_sequence_file = sequence_mutation_root_sequence_file
     output:
         seq_info = f"{data_dir}/simulated_sequences/tree_{{tree_id}}/sequences_info.txt",
@@ -348,7 +351,8 @@ rule mutate_sequences:
         seq_fasta = f"{data_dir}/simulated_sequences/tree_{{tree_id}}/sequences.fasta",
         tree_with_dates = f"{data_dir}/simulated_sequences/tree_{{tree_id}}/tree_with_dates.nwk"
     params:
-        output_dir = f"{data_dir}/simulated_sequences"
+        output_dir = f"{data_dir}/simulated_sequences",
+        process_length = process_length
     threads: 1
     resources:
         runtime = lambda wildcards, attempt: 60 * attempt,
@@ -357,16 +361,19 @@ rule mutate_sequences:
         """
         uv run {input.script} \
             -c {input.config} \
-            --output_dir {params.output_dir} \
-            --tree_file {input.tree_file} \
-            --tree_id {wildcards.tree_id} \
-            --root_sequence_file {input.root_sequence_file}
+            --output-dir {params.output_dir} \
+            --tree-file {input.tree_file} \
+            --traj-file {input.traj_file} \
+            --tree-id {wildcards.tree_id} \
+            --root-sequence-file {input.root_sequence_file} \
+            --process-length {params.process_length}
         """
     
 # Simulate wastewater data from the full remaster trees
 rule simulate_wastewater_data:
     input:
         script = "wastewater_data.py",
+        utils = "wastewater_data_utils.py",
         config = f"{base_configs_dir}/config_wastewater_data.toml",
         traj_file = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.traj"
     output:

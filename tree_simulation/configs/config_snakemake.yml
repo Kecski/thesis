@@ -1,9 +1,9 @@
 # Input/Output Parameters
-data_dir: "data_test_pipeline_3"
+data_dir: "data_testing_sir"
 base_configs_dir: "configs"
 
 remaster_output_name: "sim"
-sequence_mutation_root_sequence_file: "templates/root_sequences/focal_sequences_strain.fasta"
+sequence_mutation_root_sequence_file: templates/root_sequences/test_root_sequence_1700.txt #"templates/root_sequences/focal_sequences_strain.fasta"
 
 # General Parameters
 seed: 42

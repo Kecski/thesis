@@ -184,7 +184,7 @@ def main():
     # Generate XML file
     xml_file_path = output_dir / f"{cfg['output_name']}.xml"
     
-    must_have = "I>=0"
+    must_have = "extant>=1"
     if cfg["min_tips"] is not None:
         must_have += f" &amp;&amp; sampled>={cfg['min_tips']}"
     if cfg["max_tips"] is not None:
