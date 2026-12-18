@@ -11,6 +11,8 @@ data_dir = config.get("data_dir", "data")
 base_configs_dir = config.get("base_configs_dir", "configs")
 remaster_output_name = config.get("remaster_output_name", "sim")
 sequence_mutation_root_sequence_file = config.get("sequence_mutation_root_sequence_file", "template.fasta")
+start = config.get("start", 0)
+end = config.get("end", 0)
 
 seed = config.get("seed", 42)
 n_sims = config.get("n_sims", 1)
@@ -31,26 +33,16 @@ num_sections = 10
 # Loading other necessary parameters from the remaster config file
 with open(f"{base_configs_dir}/config_remaster_xml.toml", "rb") as f:
     config_remaster = tomllib.load(f)
-real_sampling_proportion = config_remaster["sampling_rate"][0] / (config_remaster["sampling_rate"][0] + config_remaster["death_rate"][0])
-real_Re = np.array(config_remaster["birth_rate"]) / (np.array(config_remaster["death_rate"]) + np.array(config_remaster["sampling_rate"]))
+
+# TODO: this is not correct, as it only works if the smapling proportion is constant over the whole period. Need adjustment later. Maybe also change to the plotting scripts
+real_sampling_proportion = config_remaster["sampling_rate"][1] / (config_remaster["sampling_rate"][1] + config_remaster["death_rate"][1])
+# real_Re = np.array(config_remaster["birth_rate"]) / (np.array(config_remaster["death_rate"]) + np.array(config_remaster["sampling_rate"]))
 #real_Re = np.flip(real_Re) # The values have to be in reverse order as beast looks at time the opposite way, going back towards the origin
 # real_change_times = list(map(str, [simulation_length - x for x in config_remaster["change_times_birth"]])) # As beast looks at the time backwards we need to calculate how much time ago did a change happen
-real_change_times = [simulation_length - x for x in config_remaster["change_times_birth"]] # As beast looks at the time backwards we need to calculate how much time ago did a change happen
+# real_change_times = [simulation_length - x for x in config_remaster["change_times_birth"]] # As beast looks at the time backwards we need to calculate how much time ago did a change happen
 #real_change_times = real_change_times[::-1] # The same way as with Re, we need to reverse the order
 
 times = np.linspace(0, simulation_length, num_sections+1)[1:]
-
-def averaged_R(times, R_values, change_times, t0=0.0, decimals=3):
-    seg_edges = np.array([t0] + list(change_times) + [np.inf])
-    seg_start, seg_end = seg_edges[:-1], seg_edges[1:]
-    R = np.asarray(R_values)
-
-    interval_edges = np.concatenate(([t0], times))
-    result = []
-    for a, b in zip(interval_edges[:-1], interval_edges[1:]):
-        overlap = np.clip(np.minimum(b, seg_end) - np.maximum(a, seg_start), 0, None)
-        result.append(round(float(np.dot(overlap, R) / (b - a)), decimals))
-    return result
 
 RENV_DIR = os.path.abspath(os.path.join(workflow.basedir, ".."))
 
@@ -173,8 +165,7 @@ rule run_remaster:
         beast -overwrite -seed {params.seed} {params.xml}
         cd -
         """
-
-rule compute_rt_test:
+rule compute_rt:
     input:
         script = "compute_rt_test.py",
         traj = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.traj",
@@ -184,11 +175,11 @@ rule compute_rt_test:
         infected_traj = f"{data_dir}/results/rt_plots/tree_{{tree_id}}/stats/infected_I.csv"
         # true_rt_plot = f"{data_dir}/results/rt_plots/tree_{{tree_id}}/true_rt_plot.png"
     params:
-        simulation_length = simulation_length,
+        start = start,
+        end = end,
         variable = "R",
         n_sections = num_sections,
         sd = 0.1, #0.05,
-        start_date = start_date,
         plot_dir = f"{data_dir}/results/rt_plots/tree_{{tree_id}}",
         sequencing_delay = sequencing_delay
     group: "non_ww_priors_and_ww_corr"
@@ -197,25 +188,13 @@ rule compute_rt_test:
         runtime = 60,
         mem_mb_per_cpu = lambda wildcards, attempt: 2000 + 4000 * (attempt-1)
     shell:
-        # uv run {input.script} {input.traj} \
-        #     --config {input.config} \
-        #     --sample {wildcards.tree_id} \
-        #     --sampling-stop {params.simulation_length} \
-        #     --period-end {params.simulation_length} \
-        #     --n-sections {params.n_sections} \
-        #     --start-date {params.start_date} \
-        #     --sd {params.sd} \
-        #     -o {output.sections} \
-        #     --plot {output.true_rt_plot} \
-        #     --plot-priors
         """
         uv run {input.script} {input.traj} \
             --config {input.config} \
             --sample {wildcards.tree_id} \
-            --sampling-stop {params.simulation_length} \
-            --period-end {params.simulation_length} \
+            --period-start {params.start} \
+            --period-end {params.end} \
             --n-sections {params.n_sections} \
-            --start-date {params.start_date} \
             --sequencing-delay {params.sequencing_delay} \
             --sd {params.sd} \
             -o {output.sections} \
@@ -228,7 +207,8 @@ rule compute_rt_test:
 #         traj = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.traj",
 #         config = f"{base_configs_dir}/config_remaster_xml.toml"
 #     output:
-#         sections = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_true_values_sections.csv"
+#         sections = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_true_values_sections.csv",
+#         infected_traj = f"{data_dir}/results/rt_plots/tree_{{tree_id}}/stats/infected_I.csv"
 #         # true_rt_plot = f"{data_dir}/results/rt_plots/tree_{{tree_id}}/true_rt_plot.png"
 #     params:
 #         simulation_length = simulation_length,
@@ -236,23 +216,14 @@ rule compute_rt_test:
 #         n_sections = num_sections,
 #         sd = 0.1, #0.05,
 #         start_date = start_date,
-#         plot_dir = f"{data_dir}/results/rt_plots/tree_{{tree_id}}"
+#         plot_dir = f"{data_dir}/results/rt_plots/tree_{{tree_id}}",
+#         sequencing_delay = sequencing_delay
+#     group: "non_ww_priors_and_ww_corr"
 #     threads: 1
 #     resources:
 #         runtime = 60,
 #         mem_mb_per_cpu = lambda wildcards, attempt: 2000 + 4000 * (attempt-1)
 #     shell:
-#         # uv run {input.script} {input.traj} \
-#         #     --config {input.config} \
-#         #     --sample {wildcards.tree_id} \
-#         #     --sampling-stop {params.simulation_length} \
-#         #     --period-end {params.simulation_length} \
-#         #     --n-sections {params.n_sections} \
-#         #     --start-date {params.start_date} \
-#         #     --sd {params.sd} \
-#         #     -o {output.sections} \
-#         #     --plot {output.true_rt_plot} \
-#         #     --plot-priors
 #         """
 #         uv run {input.script} {input.traj} \
 #             --config {input.config} \
@@ -261,6 +232,7 @@ rule compute_rt_test:
 #             --period-end {params.simulation_length} \
 #             --n-sections {params.n_sections} \
 #             --start-date {params.start_date} \
+#             --sequencing-delay {params.sequencing_delay} \
 #             --sd {params.sd} \
 #             -o {output.sections} \
 #             --plot-dir {params.plot_dir}
@@ -280,10 +252,8 @@ rule make_base_csvs:
         num_sections = num_sections,
         variable = "R",
 
-        means_true_values = " ".join(list(map(str, averaged_R(times, real_Re, real_change_times)))),
-        sds_true_values = " ".join(["0.05" for _ in range(num_sections)]),
-        means_base = " ".join(["1" for _ in range(num_sections)]),
-        sds_base = " ".join(["1" for _ in range(num_sections)])
+        means = " ".join(["1" for _ in range(num_sections)]),
+        sds = " ".join(["1" for _ in range(num_sections)])
     group: "non_ww_priors_and_ww_corr"
     threads: 1
     resources:
@@ -303,8 +273,8 @@ rule make_base_csvs:
             --start-date {params.start_date} \
             --simulation-length {params.sim_length} \
             --num-sections {params.num_sections} \
-            --means {params.means_base} \
-            --sds {params.sds_base} \
+            --means {params.means} \
+            --sds {params.sds} \
             --variable {params.variable} \
             --output {output.base_summary}
         """

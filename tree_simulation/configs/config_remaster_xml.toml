@@ -4,13 +4,13 @@ population_size = 10_000 # Only used for SIR model
 
 # Biological & Rate Parameters
 birth_rate = [73] #[75]#[42, 27]
-death_rate = [71.175] #[29.63]
-sampling_rate = [1.825] #[0.79] # Target sampling proportion: 0.025
+death_rate = [73, 71.175, 73] #[29.63]
+sampling_rate = [0, 1.825, 0] #[0.79] # Target sampling proportion: 0.025
 
 # Optional rate change times (leave empty or omit if not used)
 change_times_birth = []# [0.2, 0.4]
-change_times_death = []
-change_times_sampling = []
+change_times_death = [0.2, 0.7]
+change_times_sampling = [0.2, 0.7]
 
 # Simulation Settings
 # max_time = 0.5

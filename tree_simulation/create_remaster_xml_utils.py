@@ -397,7 +397,7 @@ def write_single_tree_for_wastewater_xml(file_path: str,
     populations = [initialize_population("I", init_pop), 
                    initialize_sample_population("sampled", 0),
                    initialize_sample_population("removed", 0),
-                   initialize_sample_population("extant", 1)]
+                   initialize_sample_population("extant", 0)]
     reactions = [create_reaction(birth_rate, "I", "2I", change_times_birth), 
                  create_reaction(death_rate, "I", "removed", change_times_death), 
                  create_reaction(sampling_rate, "I", "sampled + removed", change_times_sampling)]
