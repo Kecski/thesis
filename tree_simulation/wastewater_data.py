@@ -1,22 +1,19 @@
 #!/usr/bin/env python3
 """
-Command-line interface: simulate wastewater measurements from a full,
-time-scaled phylogeny using parameters loaded from a TOML configuration file.
+Command-line interface: simulate wastewater measurements from a simulation
+trajectory file using parameters loaded from a TOML configuration file.
 
 Example
 -------
-python wastewater_data.py --config config_wastewater.toml
+python wastewater_data.py --config config_wastewater.toml --trajectory sim.traj --tree_id 0 --n_days 250
 """
 
 import argparse
 import dataclasses
 import math
-from io import StringIO
 from pathlib import Path
 import sys
 import pandas as pd
-from Bio import Phylo
-import dendropy
 import tomllib
 from general_utils import log_and_save_parameters
 import wastewater_data_utils as wu
@@ -24,7 +21,7 @@ import wastewater_data_utils as wu
 
 def parse_args():
     p = argparse.ArgumentParser(
-        description="Simulate wastewater measurements from a full phylogeny using a TOML configuration file."
+        description="Simulate wastewater measurements from a simulation trajectory using a TOML configuration file."
     )
     p.add_argument(
         "--config",
@@ -34,46 +31,40 @@ def parse_args():
         help="Path to the TOML configuration file (default: config_wastewater.toml).",
     )
     p.add_argument(
-        "--output_dir",
+        "--output-dir",
         "-o",
         type=str,
         default="data/episewer",
         help="Output directory for the generated wastewater data and logs (default: 'data/episewer').",
     )
     p.add_argument(
-        "--tree",
+        "--trajectory",
         "-t",
         type=str,
         required=True,
-        help="Path to the simulated phylogeny file (Newick or Nexus format)",
+        help="Path to the simulation trajectory file (columns: Sample, t, population, index, value; "
+             "rows sorted by Sample).",
     )
     p.add_argument(
-        "--tree_format",
-        "-f",
-        type=str,
-        default="nexus",
-        help="Format of the input tree file (default: 'nexus'). Options: 'newick', 'nexus'"
-    )
-    p.add_argument(
-        "--tree_id",
+        "--tree-id",
         "-i",
         type=int,
         required=True,
-        help="ID ([0, N-1]) of the tree in the trees file containing N trees."
+        help="Value of the 'Sample' column of the trajectory file to simulate."
     )
     p.add_argument(
-        "--sequencing_delay",
+        "--sequencing-delay",
         "-s",
         type=int,
         default=0,
         help="Delay in the reporting of the clinically sequenced cases (in days) (default: 0)."
     )
     p.add_argument(
-        "--n_days",
+        "--n-days",
         "-n",
         type=int,
-        default=0,
-        help="Number of days to simulate wastewater measurements (default: 0). If 0, the simulation will run for the full duration of the phylogeny.",
+        default=1,
+        help="Number of days to simulate wastewater measurements (default: 1). If 0, the simulation will run for the full duration of the simulation.",
     )
     return p.parse_args()
 
@@ -85,14 +76,10 @@ def load_config(config_path: Path) -> dict:
     with open(config_path, "rb") as f:
         raw_cfg = tomllib.load(f)
 
-    # if "tree" not in raw_cfg:
-    #     sys.exit(f"Error: Missing required key 'tree' in '{config_path}'.")
-
     # Target default types from WastewaterParams dataclass
     dataclass_types = {f.name: f.type for f in dataclasses.fields(wu.WastewaterParams)}
 
     cfg = {
-        "mode": str(raw_cfg.get("mode", "transmission_nodes")),
         "include_index_case": bool(raw_cfg.get("include_index_case", True)),
         "branch_length_unit_days": float(raw_cfg.get("branch_length_unit_days", 365.25)),
         "root_day": float(raw_cfg.get("root_day", 0.0)),
@@ -104,7 +91,7 @@ def load_config(config_path: Path) -> dict:
     for f in dataclasses.fields(wu.WastewaterParams):
         if f.name in raw_cfg:
             val = raw_cfg[f.name]
-            
+
             # Special case for handling indiv_shape which accepts "inf" or math.inf
             if f.name == "indiv_shape":
                 if str(val).lower() == "inf":
@@ -126,9 +113,6 @@ def load_config(config_path: Path) -> dict:
 def validate_config(cfg: dict):
     errors = []
 
-    if cfg["mode"] not in ["transmission_nodes", "tip_parent"]:
-        errors.append("'mode' must be either 'transmission_nodes' or 'tip_parent'.")
-
     if cfg["branch_length_unit_days"] <= 0:
         errors.append("'branch_length_unit_days' must be > 0.")
 
@@ -148,14 +132,13 @@ def main(argv=None) -> int:
 
     cfg = load_config(config_path)
     cfg["output_dir"] = args.output_dir
-    cfg["tree"] = args.tree
-    cfg["tree_format"] = args.tree_format
+    cfg["trajectory"] = args.trajectory
     cfg["tree_id"] = args.tree_id
     cfg["sequencing_delay"] = args.sequencing_delay
     cfg["n_days"] = args.n_days
-    
+
     validate_config(cfg)
-    
+
     tree_id = cfg["tree_id"]
 
     output_dir = Path(cfg["output_dir"])
@@ -165,21 +148,20 @@ def main(argv=None) -> int:
     param_kwargs = {f.name: cfg[f.name] for f in dataclasses.fields(wu.WastewaterParams)}
     params = wu.WastewaterParams(**param_kwargs)
 
-    db_trees = dendropy.TreeList.get(path=cfg["tree"], schema=cfg["tree_format"])
-
     print(f"Loaded config from: {config_path}")
     log_and_save_parameters(cfg, output_dir, filename="parameters.txt")
 
-    phylo_tree = Phylo.read(StringIO(db_trees[tree_id].as_string(schema="newick")), "newick")
-
-    times = wu.infection_times_from_tree(
-        phylo_tree,
-        root_day=cfg["root_day"],
-        mode=cfg["mode"],
-        include_index_case=cfg["include_index_case"],
-        fmt=cfg["tree_format"],
-        branch_length_unit_days=cfg["branch_length_unit_days"],
-    )
+    # Infection times straight from the trajectory (only this sample's rows are read).
+    try:
+        times = wu.infection_times_from_trajectory(
+            cfg["trajectory"],
+            tree_id,
+            root_day=cfg["root_day"],
+            include_index_case=cfg["include_index_case"],
+            branch_length_unit_days=cfg["branch_length_unit_days"],
+        )
+    except (OSError, ValueError) as e:
+        sys.exit(f"Error: {e}")
 
     n_days = cfg["n_days"] + cfg["sequencing_delay"]
     inc = wu.daily_incidence(times, n_days, start_day=0)

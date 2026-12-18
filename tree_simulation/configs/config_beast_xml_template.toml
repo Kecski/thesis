@@ -18,7 +18,7 @@ date_regex = '_(\d{4}(?:\.\d+)?)$'
 # dates_csv = "dates.csv"
 
 [mcmc]
-chain_length = 20_000_000
+chain_length = 1_000_000
 store_every  = 10_000
 log_every    = 2_000
 
@@ -55,7 +55,7 @@ re_change_times = []
 # (exp(M) for LogNormal with mean_in_real_space = false).
 # ---------------------------------------------------------------
 [re_prior] 
-distribution       = "LogNormal" #Could be Normal
+distribution       = "Normal" #Could be Normal
 mean_in_real_space = true
 mean    = 1
 sigma   = 1.25     # or just: sigma = 0.3

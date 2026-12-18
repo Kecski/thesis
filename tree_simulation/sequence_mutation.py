@@ -3,8 +3,12 @@
 This module provides a command-line utility to simulate nucleotide sequence evolution
 along a specified phylogenetic tree using configuration parameters loaded from a TOML file.
 
+Tip dates are process_start_date + the time at which each tip was sampled; the sampling
+times are read from the trajectory file of the process that produced the tree.
+
 Example:
-    $ python sequence_mutation.py --config config_mutation.toml
+    $ python sequence_mutation.py --config config_mutation.toml \\
+        -r root.txt -t sim.sampled.trees -i 0 -j sim.traj -l 0.5383
 """
 
 import argparse
@@ -29,32 +33,48 @@ def parse_args():
         help="Path to the TOML configuration file (default: config_mutation.toml).",
     )
     p.add_argument(
-        "--output_dir",
+        "--output-dir",
         "-o",
         type=str,
         default="data/simulated_sequences",
         help="Output directory for the generated sequences and logs (default: 'data/simulated_sequences').",
     )
     p.add_argument(
-        "--root_sequence_file",
+        "--root-sequence-file",
         "-r",
         type=str,
         required=True,
         help="Path to the root sequence file (default: 'data/root_sequences/test_root_sequence_500.txt').",
     )
     p.add_argument(
-        "--tree_file",
+        "--tree-file",
         "-t",
         type=str,
         required=True,
         help="Path to the phylogenetic tree file (default: 'data/remaster_trees/logs/sim.sampled.trees').",
     )
     p.add_argument(
-        "--tree_id",
+        "--tree-id",
         "-i",
         type=int,
         required=True,
         help="ID ([0, N-1]) of the tree in the trees file containing N trees."
+    )
+    p.add_argument(
+        "--traj-file",
+        "-j",
+        type=str,
+        required=True,
+        help="Path to the trajectory file of the process (columns Sample, t, population, index, value). "
+             "Its 'Sample' index must match --tree_id; it gives the time at which each tip was sampled."
+    )
+    p.add_argument(
+        "--process-length",
+        "-l",
+        type=float,
+        required=True,
+        help="Length of the whole process, in the time units of the tree. "
+             "The present is process_start_date + process_length."
     )
     return p.parse_args()
 
@@ -65,6 +85,14 @@ def load_config(config_path: Path) -> dict:
 
     with open(config_path, "rb") as f:
         config = tomllib.load(f)
+
+    if "root_date" in config:
+        sys.exit(f"Error: 'root_date' in '{config_path}' has been renamed to 'process_start_date' "
+                 "(the date of the origin of the process, not of the tree's root).")
+
+    if "process_length" in config:
+        sys.exit(f"Error: 'process_length' in '{config_path}' is no longer read from the configuration file; "
+                 "pass it with --process_length (-l) instead.")
 
     # required_keys = ["tree_file", "root_sequence_file"]
     # missing = [k for k in required_keys if k not in config]
@@ -79,7 +107,7 @@ def load_config(config_path: Path) -> dict:
         "clock_rate": float(config.get("clock_rate", 1.0)),
         "gamma_shape": float(config.get("gamma_shape", 0.5)),
         "gamma_categories": int(config.get("gamma_categories", 4)),
-        "root_date": float(config.get("root_date", 2002.0)),
+        "process_start_date": float(config.get("process_start_date", 2002.0)),
         "seed": config.get("seed"),
     }
 
@@ -97,6 +125,9 @@ def validate_config(cfg: dict):
     if cfg["transition_rates"] is not None and len(cfg["transition_rates"]) != 6:
         errors.append("'transition_rates' must contain exactly 6 values (AC, AG, AT, CG, CT, GT).")
 
+    if cfg["process_length"] <= 0:
+        errors.append(f"'--process_length' must be a positive number (got {cfg['process_length']}).")
+
     if errors:
         sys.exit("Validation Error(s) in configuration:\n  - " + "\n  - ".join(errors))
 
@@ -110,7 +141,15 @@ def main():
     cfg["root_sequence_file"] = cli_args.root_sequence_file
     cfg["tree_file"] = cli_args.tree_file
     cfg["tree_id"] = cli_args.tree_id
+    cfg["traj_file"] = cli_args.traj_file
+    cfg["process_length"] = cli_args.process_length
     validate_config(cfg)
+
+    if not Path(cfg["traj_file"]).exists():
+        sys.exit(f"Error: Trajectory file not found at '{cfg['traj_file']}'.")
+
+    # The simulation "now": only logged, the tip dates do not depend on it
+    cfg["present_date"] = cfg["process_start_date"] + cfg["process_length"]
 
     if cfg["seed"] is not None:
         random.seed(cfg["seed"])
@@ -152,6 +191,8 @@ def main():
     simulate_sequences_on_tree(
         tree_file=cfg["tree_file"],
         tree_id=cfg["tree_id"],
+        trajectory_file=cfg["traj_file"],
+        process_length=cfg["process_length"],
         root_sequence=root_sequence,
         sub_model=cfg["sub_model"],
         clock_rate=cfg["clock_rate"],
@@ -160,7 +201,7 @@ def main():
         mutation_rates=custom_mu,
         gamma_dist=gamma_dist,
         output_dir=cfg["output_dir"],
-        root_date=cfg["root_date"],
+        process_start_date=cfg["process_start_date"],
     )
 
 

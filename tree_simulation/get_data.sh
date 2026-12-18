@@ -3,8 +3,8 @@ set -euo pipefail
 
 # ---- adjust these ----
 REMOTE="euler"
-REMOTE_DIR="/cluster/home/aimolay/scratch/thesis/tree_simulation/data/"   # trailing slash = copy contents
-LOCAL_DIR="./data_cluster_multiple_chains/big_rt_in_the_middle_section"
+REMOTE_DIR="/cluster/work/stadler/akos/data_thesis/data_exponential_growth_50/remaster_trees/logs"
+LOCAL_DIR="./testing/compute_rt/logs_weird_tree"
 # ----------------------
 
 mkdir -p "$LOCAL_DIR"
