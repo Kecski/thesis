@@ -1,5 +1,5 @@
 # Input/Output Parameters
-data_dir: "data_testing_sir"
+data_dir: "data_testing_longer_period"
 base_configs_dir: "configs"
 
 remaster_output_name: "sim"

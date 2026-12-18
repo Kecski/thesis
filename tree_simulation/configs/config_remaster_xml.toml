@@ -1,11 +1,11 @@
 # Type of the simulation. Currently supported types: birth_death, sir
-type = "sir"
+type = "birth_death"
 population_size = 10_000 # Only used for SIR model
 
 # Biological & Rate Parameters
-birth_rate = [40] #[80.3] #[75]#[42, 27]
-death_rate = [15] #[71.175] #[29.63]
-sampling_rate = [2] #[1.825] #[0.79] # Target sampling proportion: 0.025
+birth_rate = [73] #[75]#[42, 27]
+death_rate = [71.175] #[29.63]
+sampling_rate = [1.825] #[0.79] # Target sampling proportion: 0.025
 
 # Optional rate change times (leave empty or omit if not used)
 change_times_birth = []# [0.2, 0.4]
@@ -25,7 +25,7 @@ traj_type = "StochasticTrajectory"
 
 # Optional Constraints & Execution
 min_tips = 1
-max_tips = 1000
+max_tips = 200
 # max_pop = 1000
 seed = 42
 # beast_cmd = "beast" 
