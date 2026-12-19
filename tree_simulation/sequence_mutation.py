@@ -3,12 +3,12 @@
 This module provides a command-line utility to simulate nucleotide sequence evolution
 along a specified phylogenetic tree using configuration parameters loaded from a TOML file.
 
-Tip dates are process_start_date + the time at which each tip was sampled; the sampling
-times are read from the trajectory file of the process that produced the tree.
+Tip dates are process_start_date + the time at which each tip was sampled + the sequencing
+delay; the sampling times are read from the trajectory file of the process that produced the tree.
 
 Example:
     $ python sequence_mutation.py --config config_mutation.toml \\
-        -r root.txt -t sim.sampled.trees -i 0 -j sim.traj -l 0.5383
+        -r root.txt -t sim.sampled.trees -i 0 -j sim.traj -l 0.5383 -d 14
 """
 
 import argparse
@@ -19,6 +19,9 @@ import sys
 from Bio import SeqIO
 from general_utils import log_and_save_parameters
 from sequence_mutation_utils import simulate_sequences_on_tree
+
+# The tree, the trajectory and process_length are in years; the sequencing delay is given in days.
+DAYS_PER_YEAR = 365
 
 
 def parse_args():
@@ -61,20 +64,28 @@ def parse_args():
         help="ID ([0, N-1]) of the tree in the trees file containing N trees."
     )
     p.add_argument(
-        "--traj-file",
+        "--trajectory-file",
         "-j",
         type=str,
         required=True,
         help="Path to the trajectory file of the process (columns Sample, t, population, index, value). "
-             "Its 'Sample' index must match --tree_id; it gives the time at which each tip was sampled."
+             "Its 'Sample' index must match --tree-id; it gives the time at which each tip was sampled."
     )
     p.add_argument(
         "--process-length",
         "-l",
         type=float,
         required=True,
-        help="Length of the whole process, in the time units of the tree. "
+        help="Length of the whole process, in years (the time units of the tree). "
              "The present is process_start_date + process_length."
+    )
+    p.add_argument(
+        "--sequencing-delay",
+        "-d",
+        type=float,
+        default=0.0,
+        help="Delay between sampling and sequencing, in days (default: 0). It is converted to years "
+             f"(1 year = {DAYS_PER_YEAR} days) and added to the date of every sequence in the FASTA file."
     )
     return p.parse_args()
 
@@ -92,7 +103,7 @@ def load_config(config_path: Path) -> dict:
 
     if "process_length" in config:
         sys.exit(f"Error: 'process_length' in '{config_path}' is no longer read from the configuration file; "
-                 "pass it with --process_length (-l) instead.")
+                 "pass it with --process-length (-l) instead.")
 
     # required_keys = ["tree_file", "root_sequence_file"]
     # missing = [k for k in required_keys if k not in config]
@@ -126,7 +137,10 @@ def validate_config(cfg: dict):
         errors.append("'transition_rates' must contain exactly 6 values (AC, AG, AT, CG, CT, GT).")
 
     if cfg["process_length"] <= 0:
-        errors.append(f"'--process_length' must be a positive number (got {cfg['process_length']}).")
+        errors.append(f"'--process-length' must be a positive number (got {cfg['process_length']}).")
+
+    if cfg["sequencing_delay"] < 0:
+        errors.append(f"'--sequencing-delay' must not be negative (got {cfg['sequencing_delay']}).")
 
     if errors:
         sys.exit("Validation Error(s) in configuration:\n  - " + "\n  - ".join(errors))
@@ -141,15 +155,19 @@ def main():
     cfg["root_sequence_file"] = cli_args.root_sequence_file
     cfg["tree_file"] = cli_args.tree_file
     cfg["tree_id"] = cli_args.tree_id
-    cfg["traj_file"] = cli_args.traj_file
+    cfg["trajectory_file"] = cli_args.trajectory_file
     cfg["process_length"] = cli_args.process_length
+    cfg["sequencing_delay"] = cli_args.sequencing_delay  # in days, as given
     validate_config(cfg)
 
-    if not Path(cfg["traj_file"]).exists():
-        sys.exit(f"Error: Trajectory file not found at '{cfg['traj_file']}'.")
+    if not Path(cfg["trajectory_file"]).exists():
+        sys.exit(f"Error: Trajectory file not found at '{cfg['trajectory_file']}'.")
 
     # The simulation "now": only logged, the tip dates do not depend on it
     cfg["present_date"] = cfg["process_start_date"] + cfg["process_length"]
+
+    # Same unit as the tree (years), so it can be added to the tip dates
+    cfg["sequencing_delay_years"] = cfg["sequencing_delay"] / DAYS_PER_YEAR
 
     if cfg["seed"] is not None:
         random.seed(cfg["seed"])
@@ -191,7 +209,7 @@ def main():
     simulate_sequences_on_tree(
         tree_file=cfg["tree_file"],
         tree_id=cfg["tree_id"],
-        trajectory_file=cfg["traj_file"],
+        trajectory_file=cfg["trajectory_file"],
         process_length=cfg["process_length"],
         root_sequence=root_sequence,
         sub_model=cfg["sub_model"],
@@ -202,6 +220,7 @@ def main():
         gamma_dist=gamma_dist,
         output_dir=cfg["output_dir"],
         process_start_date=cfg["process_start_date"],
+        sequencing_delay=cfg["sequencing_delay_years"]
     )
 
 

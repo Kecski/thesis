@@ -19,7 +19,7 @@ n_sims = config.get("n_sims", 1)
 simulation_length = config.get("simulation_length", 1.0)
 sequencing_delay = config.get("sequencing_delay", 0)
 tree_distance_prefix = config.get("tree_distance_prefix", "out")
-process_length = simulation_length + sequencing_delay / 365.25
+process_length = simulation_length + sequencing_delay / 365
 
 # Loading the parameter for the start date of the simulated epidemic
 with open(f"{base_configs_dir}/config_sequence_mutation.toml", "rb") as f:
@@ -322,7 +322,8 @@ rule mutate_sequences:
         tree_with_dates = f"{data_dir}/simulated_sequences/tree_{{tree_id}}/tree_with_dates.nwk"
     params:
         output_dir = f"{data_dir}/simulated_sequences",
-        process_length = process_length
+        process_length = process_length,
+        sequencing_delay = sequencing_delay
     threads: 1
     resources:
         runtime = lambda wildcards, attempt: 60 * attempt,
@@ -333,10 +334,11 @@ rule mutate_sequences:
             -c {input.config} \
             --output-dir {params.output_dir} \
             --tree-file {input.tree_file} \
-            --traj-file {input.traj_file} \
+            --trajectory-file {input.traj_file} \
             --tree-id {wildcards.tree_id} \
             --root-sequence-file {input.root_sequence_file} \
-            --process-length {params.process_length}
+            --process-length {params.process_length} \
+            --sequencing-delay {params.sequencing_delay}
         """
     
 # Simulate wastewater data from the full remaster trees

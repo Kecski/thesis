@@ -176,6 +176,7 @@ def simulate_sequences_on_tree(tree_file: str,
                                gamma_dist: dict={"alpha": 0.5, "num_categories": 1},
                                output_dir: str="./",
                                process_start_date: float=2002.0,
+                               sequencing_delay: float=0.0,
                                output_tree_file: Optional[str]=None,
                                tree_schema: str="newick"
                                ) -> None:
@@ -196,7 +197,10 @@ def simulate_sequences_on_tree(tree_file: str,
         gamma_dist (dict): Parameters for Gamma rate heterogeneity (alpha and number of categories).
         output_dir (str): Destination directory for the generated fasta, info, and rate files.
         process_start_date (float): Date of the origin of the process (time 0 of the trajectory).
-            Tip dates are process_start_date + sampling time. Defaults to 2002.0.
+            Tip dates are process_start_date + sampling time (+ sequencing_delay). Defaults to 2002.0.
+        sequencing_delay (float): Delay between sampling and sequencing, in the same time units as the
+            tree (years). Added to the date of every tip in the FASTA headers and in the dated tree,
+            so the names stay identical. Defaults to 0.0.
         output_tree_file (str, optional): Path where the tree with dated tip names is saved.
             If None, it is saved as "tree_with_dates.nwk" (or ".nex" for nexus) inside the
             tree_<id> output directory.
@@ -211,6 +215,8 @@ def simulate_sequences_on_tree(tree_file: str,
     dp_trees = dendropy.TreeList.get(path=tree_file, schema="nexus")
     sampling_times = load_sampling_times(trajectory_file, tree_id)
     tip_dates = compute_tip_dates(dp_trees[tree_id], sampling_times, process_start_date, process_length)
+    # The date in the names is the sequencing date: sampling date + delay (the checks above use sampling times)
+    tip_dates = {name: date + sequencing_delay for name, date in tip_dates.items()}
 
     if sub_model == "HKY":
         model = pyvolve.Model("nucleotide",
