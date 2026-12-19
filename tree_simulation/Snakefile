@@ -352,8 +352,7 @@ rule simulate_wastewater_data:
         full_data = f"{data_dir}/wastewater/tree_{{tree_id}}/full_data.csv"
     params:
         output_dir = f"{data_dir}/wastewater",
-        sequencing_delay = sequencing_delay,
-        n_days = int(simulation_length * 365.25)
+        n_days = int(simulation_length * 365) + sequencing_delay
     group: "wastewater"
     threads: 1
     resources:
@@ -366,7 +365,6 @@ rule simulate_wastewater_data:
             --output-dir {params.output_dir} \
             --trajectory {input.traj_file} \
             --tree-id {wildcards.tree_id} \
-            --sequencing-delay {params.sequencing_delay} \
             --n-days {params.n_days}
         """
 

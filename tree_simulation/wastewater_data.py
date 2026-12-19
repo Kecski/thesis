@@ -13,7 +13,6 @@ import dataclasses
 import math
 from pathlib import Path
 import sys
-import pandas as pd
 import tomllib
 from general_utils import log_and_save_parameters
 import wastewater_data_utils as wu
@@ -53,18 +52,12 @@ def parse_args():
         help="Value of the 'Sample' column of the trajectory file to simulate."
     )
     p.add_argument(
-        "--sequencing-delay",
-        "-s",
-        type=int,
-        default=0,
-        help="Delay in the reporting of the clinically sequenced cases (in days) (default: 0)."
-    )
-    p.add_argument(
         "--n-days",
         "-n",
         type=int,
-        default=1,
-        help="Number of days to simulate wastewater measurements (default: 1). If 0, the simulation will run for the full duration of the simulation.",
+        required=True,
+        help="Total number of days to simulate wastewater measurements, counted from the start of the "
+             "simulation (start_date, t = 0). Pass the whole length, e.g. n_days + sequencing delay.",
     )
     return p.parse_args()
 
@@ -81,7 +74,7 @@ def load_config(config_path: Path) -> dict:
 
     cfg = {
         "include_index_case": bool(raw_cfg.get("include_index_case", True)),
-        "branch_length_unit_days": float(raw_cfg.get("branch_length_unit_days", 365.25)),
+        "branch_length_unit_days": float(raw_cfg.get("branch_length_unit_days", 365.0)),
         "root_day": float(raw_cfg.get("root_day", 0.0)),
         "start_date": str(raw_cfg.get("start_date", "2002-01-01")),
         "seed": raw_cfg.get("seed"),
@@ -116,11 +109,8 @@ def validate_config(cfg: dict):
     if cfg["branch_length_unit_days"] <= 0:
         errors.append("'branch_length_unit_days' must be > 0.")
 
-    if cfg["sequencing_delay"] < 0:
-        errors.append("'sequencing_delay' must be >= 0.")
-
-    if cfg["n_days"] < 0:
-        errors.append("'n_days' must be >= 0.")
+    if cfg["n_days"] <= 0:
+        errors.append("'n_days' must be > 0.")
 
     if errors:
         sys.exit("Validation Error(s) in configuration:\n  - " + "\n  - ".join(errors))
@@ -134,7 +124,6 @@ def main(argv=None) -> int:
     cfg["output_dir"] = args.output_dir
     cfg["trajectory"] = args.trajectory
     cfg["tree_id"] = args.tree_id
-    cfg["sequencing_delay"] = args.sequencing_delay
     cfg["n_days"] = args.n_days
 
     validate_config(cfg)
@@ -163,7 +152,7 @@ def main(argv=None) -> int:
     except (OSError, ValueError) as e:
         sys.exit(f"Error: {e}")
 
-    n_days = cfg["n_days"] + cfg["sequencing_delay"]
+    n_days = cfg["n_days"]
     inc = wu.daily_incidence(times, n_days, start_day=0)
 
     if inc.sum() < len(times):
@@ -174,11 +163,12 @@ def main(argv=None) -> int:
             file=sys.stderr,
         )
 
-    start_date_minus_delay = pd.Timestamp(cfg["start_date"]) - pd.Timedelta(
-        days=cfg["sequencing_delay"]
-    )
     df = wu.simulate_wastewater(
-        inc, start_date=start_date_minus_delay, p=params, seed=cfg["seed"]
+        inc,
+        start_date=cfg["start_date"],
+        p=params,
+        seed=cfg["seed"],
+        days_per_time_unit=cfg["branch_length_unit_days"],
     )
 
     tree_output_dir = output_dir / f"tree_{tree_id}"
