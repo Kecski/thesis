@@ -381,7 +381,9 @@ rule run_episewer:
     params:
         renv = RENV_DIR,
         data_dir = f"{data_dir}/wastewater",
-        sequencing_delay = sequencing_delay
+        process_length = process_length,
+        start = start,
+        end = end
     group: "wastewater"
     threads: 4
     resources:
@@ -392,7 +394,9 @@ rule run_episewer:
         RENV_PROJECT="{params.renv}" Rscript {input.script} {input.config} \
             --data-dir {params.data_dir} \
             --tree-id {wildcards.tree_id} \
-            --sequencing-delay {params.sequencing_delay}
+            --process-length {params.process_length} \
+            --start {params.start} \
+            --end {params.end}
         """
 
 rule wastewater_correlation:
