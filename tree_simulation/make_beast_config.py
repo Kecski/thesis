@@ -6,7 +6,15 @@ Output: one config file, output_dir/<output_name>
 
 Choose what goes into the prior with:
   --variable R | growth_rate        which csv variable to use
-  --sections sections | whole_period  one prior per section, or one constant prior
+  --sections sections | whole_period  per-section priors, or the whole_period prior
+                                      repeated in every section (same number of sections)
+
+The csv needs the columns: variable, section, mean, sd, start, end.
+start / end are in simulation time, i.e. the same time axis as re_change_times in the
+xml. The section rows are sorted by start (numerically) and re_change_times are taken
+straight from them: the start of every section except the first (= the end of the
+previous one). So n sections give n-1 change times and the intervals may have different
+lengths. --simulation-length is only an optional override (see below).
 
 The template is edited as text, so comments and formatting are preserved.
 If --tree_id is given, the template's tree index in the fasta path (e.g. tree0 or
@@ -25,7 +33,6 @@ Usage:
       --config     config_beast_xml_template.toml \
       --tree_id 0 \
       --variable R --sections sections \
-      --simulation-length 0.3 \
       --become-uninfectious-rate 73
 """
 import argparse
@@ -40,22 +47,68 @@ PRIOR_TABLE = {"R": "re_prior", "growth_rate": "growth_rate_prior"}
 
 
 def read_rows(path, variable, sections):
-    """Return the rows to use: list sorted by start_date ('sections') or a 1-row list
-    ('whole_period')."""
+    """Return (rows, secs).
+
+    secs: the section rows of the csv for this variable, sorted numerically by start
+          (simulation time). They define the intervals and the change times.
+    rows: one row per section, so the config always has the same number of intervals.
+      'sections':     rows is secs.
+      'whole_period': the 'whole_period' row repeated once for every section row in the
+                      csv, i.e. the same number of sections as 'sections', all with the
+                      same mean and sd.
+    """
     with open(path, newline="") as f:
-        rows = [r for r in csv.DictReader(f) if r["variable"] == variable]
+        reader = csv.DictReader(f)
+        missing = {"variable", "section", "mean", "sd", "start", "end"} - set(reader.fieldnames or [])
+        if missing:
+            sys.exit(f"{path} is missing column(s): {', '.join(sorted(missing))}")
+        rows = [r for r in reader if r["variable"] == variable]
     if not rows:
         sys.exit(f"No rows with variable == '{variable}' in {path}")
+    secs = [r for r in rows if r["section"] != "whole_period"]
+    if not secs:
+        sys.exit(f"No section rows for {variable} in {path}"
+                 + (" (needed to know how many sections to write)."
+                    if sections == "whole_period" else "."))
+    for r in secs:
+        for col in ("start", "end"):
+            try:
+                r[col] = float(r[col])
+            except (TypeError, ValueError):
+                sys.exit(f"Section '{r['section']}' of {variable} in {path}: "
+                         f"'{col}' is not a number ({r[col]!r}).")
+    secs.sort(key=lambda r: r["start"])
     if sections == "whole_period":
         whole = [r for r in rows if r["section"] == "whole_period"]
         if not whole:
             sys.exit(f"No 'whole_period' row for {variable} in {path}.")
-        return whole[:1]
-    secs = sorted((r for r in rows if r["section"] != "whole_period"),
-                  key=lambda r: r["start_date"])
-    if not secs:
-        sys.exit(f"No section rows for {variable} in {path}.")
-    return secs
+        return [whole[0]] * len(secs), secs
+    return secs, secs
+
+
+def section_change_times(secs, reverse):
+    """Change times from the csv: the start of every section except the first.
+
+    Normally these are used as they are (same time axis as the csv). With --reverse-sections
+    the config's index 0 is the most recent interval, so the times are measured back from
+    the end of the last section instead and listed in ascending order.
+    Returns (list of times, list of warning strings).
+    """
+    warnings = []
+    starts = [r["start"] for r in secs]
+    if any(b <= a for a, b in zip(starts, starts[1:])):
+        sys.exit("Section start times must be strictly increasing, got: "
+                 + ", ".join(f"{s:g}" for s in starts))
+    for a, b in zip(secs, secs[1:]):
+        if abs(a["end"] - b["start"]) > 1e-6 * max(1.0, abs(b["start"])):
+            warnings.append(f"section '{a['section']}' ends at {a['end']:g} but "
+                            f"'{b['section']}' starts at {b['start']:g}; "
+                            f"using {b['start']:g} as change time.")
+    ts = starts[1:]
+    if reverse:
+        total = secs[-1]["end"]
+        ts = sorted(total - t for t in ts)
+    return ts, warnings
 
 
 def to_prior_params(mean, sd, sigma_mode, mean_in_real_space):
@@ -73,10 +126,14 @@ def fmt(values):
     return vals[0] if len(vals) == 1 else "[" + ", ".join(vals) + "]"
 
 
+def fmt_times(ts):
+    return "[" + ", ".join(f"{t:.6f}".rstrip("0").rstrip(".") for t in ts) + "]"
+
+
 def even_change_times(n_intervals, simulation_length):
     """n intervals of equal length over simulation_length -> n-1 change times (ages)."""
     ts = [simulation_length * k / n_intervals for k in range(1, n_intervals)]
-    return "[" + ", ".join(f"{t:.6f}".rstrip("0").rstrip(".") for t in ts) + "]", ts
+    return fmt_times(ts), ts
 
 
 def replace_key(block, key, new_value, required=True):
@@ -162,16 +219,18 @@ def main():
     ap.add_argument("--variable", choices=list(PRIOR_TABLE), default="R",
                     help="which csv variable to use for the prior (default: R)")
     ap.add_argument("--sections", choices=["sections", "whole_period"], default="sections",
-                    help="'sections': one prior per section; 'whole_period': a single "
-                         "constant prior (re_change_times = []). Default: sections")
+                    help="'sections': one prior per section; 'whole_period': the same "
+                         "number of sections, each with the mean and sd of the "
+                         "'whole_period' row. Default: sections")
     ap.add_argument("--output_name", "--output-name", default=None,
                     help="file name of the config inside output_dir "
                          "(default: config_beast_xml_<variable>_<sections>.toml)")
     ap.add_argument("--simulation-length", "--simulation_length", type=float, default=None,
-                    help="length of the simulation in years; re_change_times for "
-                         "'sections' are set evenly over it (n sections -> n-1 change "
-                         "times, e.g. 3 sections and 0.3 -> [0.1, 0.2]). If omitted, "
-                         "the template's re_change_times are kept.")
+                    help="OVERRIDE, normally not needed: if given, the csv start/end are "
+                         "ignored and re_change_times are set evenly over this length "
+                         "in years (n sections -> n-1 change times, e.g. 3 sections "
+                         "and 0.3 -> [0.1, 0.2]). If omitted (default), "
+                         "re_change_times come from the csv start column.")
     ap.add_argument("--become-uninfectious-rate", "--become_uninfectious_rate",
                     type=float, default=None,
                     help="per YEAR; overwrites become_uninfectious_rate in the template. "
@@ -185,7 +244,8 @@ def main():
                          "(default: set them to the new means)")
     ap.add_argument("--reverse-sections", action="store_true",
                     help="reverse the order of sections (use if index 0 in the config is "
-                         "the MOST RECENT interval)")
+                         "the MOST RECENT interval). The csv change times are then "
+                         "measured back from the end of the last section.")
     ap.add_argument("--keep-paths", action="store_true",
                     help="do not re-express relative paths (template/output/fasta/dates_csv) "
                          "relative to the new config's folder")
@@ -223,7 +283,7 @@ def main():
     csv_path = Path(args.input_csv)
     if not csv_path.exists():
         sys.exit(f"{csv_path} not found")
-    rows = read_rows(csv_path, args.variable, args.sections)
+    rows, secs = read_rows(csv_path, args.variable, args.sections)
     if args.reverse_sections:
         rows = rows[::-1]
 
@@ -232,21 +292,19 @@ def main():
     means, sigmas = [o[0] for o in out], [o[1] for o in out]
 
     # change times
-    if args.sections == "whole_period":
-        change_times = "[]"
-    elif args.simulation_length is not None:
+    if args.simulation_length is not None:
         change_times, ts = even_change_times(len(rows), args.simulation_length)
-        if ts and og and ts[-1] >= float(og.group(1)):
-            print(f"Warning: last change time {ts[-1]} >= "
-                  f"origin_initial {og.group(1)}; origin_initial must be larger.",
-                  file=sys.stderr)
+        times_from = f"even over {args.simulation_length:g}"
     else:
-        n_template = len([x for x in ct.group(1).split(",") if x.strip()]) + 1
-        if n_template != len(rows):
-            sys.exit(f"The csv has {len(rows)} sections for "
-                     f"{args.variable} but the template defines {n_template} intervals "
-                     "(re_change_times). Adjust one of them or pass --simulation-length.")
-        change_times = "[" + ct.group(1).strip() + "]"
+        ts, warnings = section_change_times(secs, args.reverse_sections)
+        for w in warnings:
+            print(f"Warning: {w}", file=sys.stderr)
+        change_times = fmt_times(ts)
+        times_from = "csv"
+    if ts and og and ts[-1] >= float(og.group(1)):
+        print(f"Warning: last change time {ts[-1]} >= "
+              f"origin_initial {og.group(1)}; origin_initial must be larger.",
+              file=sys.stderr)
 
     new_dir = Path(args.output_dir)
     new_dir.mkdir(parents=True, exist_ok=True)
@@ -260,8 +318,8 @@ def main():
     dest = new_dir / (args.output_name or f"config_beast_xml_{tag}.toml")
     dest.write_text(text)
     print(f"{dest}: variable={args.variable} sections={args.sections} "
-          f"mean={fmt(means)} sigma={fmt(sigmas)} change_times={change_times} "
-          f"fasta={fasta}")
+          f"mean={fmt(means)} sigma={fmt(sigmas)} "
+          f"change_times={change_times} ({times_from}) fasta={fasta}")
 
 
 if __name__ == "__main__":

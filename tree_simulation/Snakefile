@@ -247,8 +247,8 @@ rule make_base_csvs:
         # true_values_summary = f"{data_dir}/wastewater/tree_{{tree_id}}/true_values_summary.csv",
         base_summary = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_base_sections.csv"
     params:
-        start_date = start_date,
-        sim_length = simulation_length,
+        start = start,
+        end = end,
         num_sections = num_sections,
         variable = "R",
 
@@ -270,8 +270,8 @@ rule make_base_csvs:
         #     --output {output.true_values_summary}
         """
         uv run {input.script} \
-            --start-date {params.start_date} \
-            --simulation-length {params.sim_length} \
+            --start {params.start} \
+            --end {params.end} \
             --num-sections {params.num_sections} \
             --means {params.means} \
             --sds {params.sds} \
@@ -428,7 +428,8 @@ rule plot_priors:
     params:
         variable = "R",
         labels = "true_values sections",
-        title = "Prior comparison"
+        title = "Prior comparison",
+        process_length = process_length
     group: "non_ww_priors_and_ww_corr"
     threads: 1
     resources:
@@ -441,12 +442,13 @@ rule plot_priors:
             --variable {params.variable} \
             --labels {params.labels} \
             --title "{params.title}" \
+            --process-length {params.process_length} \
             -o {output.plot}
         """
 
 rule make_beast_configs:
     input:
-        script = "make_beast_config_test.py",
+        script = "make_beast_config.py",
         config = f"{base_configs_dir}/config_beast_xml_template.toml",
         summaries_episewer = f"{data_dir}/wastewater/tree_{{tree_id}}/episewer_summary.csv",
         #summaries_true_values = f"{data_dir}/wastewater/tree_{{tree_id}}/true_values_summary.csv",
@@ -465,7 +467,6 @@ rule make_beast_configs:
         name_whole_period = "config_beast_xml_whole_period.toml",
         name_true_values = "config_beast_xml_true_values.toml",
 
-        simulation_length = simulation_length,
         variable = "R",
         delta = 73
     group: "non_ww_priors_and_ww_corr"
@@ -483,7 +484,6 @@ rule make_beast_configs:
             --sections sections \
             --become-uninfectious-rate {params.delta} \
             --config {input.config} \
-            --simulation-length {params.simulation_length} \
             --reverse-sections
 
         uv run {input.script} \
@@ -494,7 +494,6 @@ rule make_beast_configs:
             --sections sections \
             --become-uninfectious-rate {params.delta} \
             --config {input.config} \
-            --simulation-length {params.simulation_length} \
             --reverse-sections
 
         uv run {input.script} \
@@ -505,7 +504,6 @@ rule make_beast_configs:
             --sections whole_period \
             --become-uninfectious-rate {params.delta} \
             --config {input.config} \
-            --simulation-length {params.simulation_length} \
             --reverse-sections
 
         uv run {input.script} \
@@ -516,7 +514,6 @@ rule make_beast_configs:
             --sections sections \
             --become-uninfectious-rate {params.delta} \
             --config {input.config} \
-            --simulation-length {params.simulation_length} \
             --reverse-sections
         """
 
