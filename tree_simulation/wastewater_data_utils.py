@@ -86,7 +86,7 @@ def infection_times_from_trajectory(path: str,
                                     sample: int,
                                     root_day: float = 0.0,
                                     include_index_case: bool = True,
-                                    branch_length_unit_days: float = 365.25
+                                    branch_length_unit_days: float = 365.0
                                     ) -> np.ndarray:
     """
     One infection time per infected individual, from the trajectory of one
@@ -113,8 +113,8 @@ def infection_times_from_trajectory(path: str,
         If True (default), the index case (infected at t = 0) is counted as an
         infection; if False it is left out.
     branch_length_unit_days : float
-        Number of days per time unit of the trajectory column `t`: 365.25 if
-        t is in years (default), 30.44 for months, 7 for weeks, 1 for days.
+        Number of days per time unit of the trajectory column `t`: 365 if
+        t is in years of 365 days (default), 7 for weeks, 1 for days.
 
     Returns
     -------
@@ -316,7 +316,8 @@ def expected_load(incidence: np.ndarray, p: WastewaterParams,
 def simulate_wastewater(incidence: np.ndarray,
                         start_date: Union[str, pd.Timestamp],
                         p: Optional[WastewaterParams] = None,
-                        seed: Optional[int] = None) -> pd.DataFrame:
+                        seed: Optional[int] = None,
+                        days_per_time_unit: float = 365.0) -> pd.DataFrame:
     """
     Simulate wastewater measurements from a daily incidence series.
 
@@ -331,11 +332,16 @@ def simulate_wastewater(incidence: np.ndarray,
         Model parameters; defaults to `WastewaterParams()`.
     seed : int, optional
         Seed for reproducibility.
+    days_per_time_unit : float
+        Days per time unit of the `time` column: 365 for years of 365 days
+        (default). Use the same value as for the trajectory time `t`.
 
     Returns
     -------
     pd.DataFrame
-        One row per sampling day with columns: `date`, `incidence`,
+        One row per sampling day with columns: `date`, `time` (end of that
+        day, in years since the simulation start: (d + 1) / days_per_time_unit
+        for the d-th day, d = 0, 1, ...; the first day is 1/365), `incidence`,
         `load` (copies/day arriving at the sampler), `flow` (L/day),
         `true_concentration` (noise-free, copies/L), and for each replicate
         r: `measurement_<r>` (copies/L, NaN if below LOD) and
@@ -358,7 +364,8 @@ def simulate_wastewater(incidence: np.ndarray,
     meas = np.where(censored, np.nan, meas)
 
     dates = pd.date_range(start=start_date, periods=n, freq="D")
-    df = pd.DataFrame({"date": dates, "incidence": incidence,
+    time = np.arange(1, n + 1) / days_per_time_unit   # end of each day; set before sample_days_every thinning
+    df = pd.DataFrame({"date": dates, "time": time, "incidence": incidence,
                        "load": load, "flow": flow,
                        "true_concentration": conc})
     for r in range(p.n_replicates):
@@ -380,19 +387,19 @@ def export_for_episewer(df: pd.DataFrame, output_dir: str="./") -> None:
     ----------
     df : pd.DataFrame
         Output of `simulate_wastewater`.
-    prefix : str
-        Path prefix; writes `<prefix>_measurements.csv` (columns `date`,
+    output_dir : str
+        Directory; writes `measurements.csv` (columns `date`, `time`,
         `concentration` in gc/mL, one row per replicate, below-LOD
-        replicates dropped) and `<prefix>_flows.csv` (columns `date`,
+        replicates dropped) and `flows.csv` (columns `date`, `time`,
         `flow` in mL/day).
     """
     rep_cols = [c for c in df.columns if c.startswith("measurement_")]
-    meas = (df.melt(id_vars="date", value_vars=rep_cols,
-                    value_name="concentration")[["date", "concentration"]]
+    meas = (df.melt(id_vars=["date", "time"], value_vars=rep_cols,
+                    value_name="concentration")[["date", "time", "concentration"]]
               .dropna().sort_values("date"))
     meas["concentration"] /= 1000      # copies/L -> gc/mL
 
-    flows = df[["date", "flow"]].copy()
+    flows = df[["date", "time", "flow"]].copy()
     flows["flow"] *= 1000              # L/day -> mL/day
 
     meas.to_csv(f"{output_dir}/measurements.csv", index=False)

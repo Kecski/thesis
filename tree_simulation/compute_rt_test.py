@@ -22,7 +22,7 @@ birth_death  births with rate lambda, deaths with rate mu, sampling (with remova
              are therefore taken from the events in the trajectory (see "Counting the events
              of a trajectory" below); without one, or with --rates-only, they come from the
              rates.
-             --period-end is required: it is the length of the examined period in years.
+             --period-end is required: the end of the observed period (simulation time, years).
 
 The model is taken from --model, or else from the config's  type = "sir" / "birth_death";
 without either it is "sir". For birth_death, --beta/--gamma/--psi are lambda/mu/psi
@@ -42,24 +42,31 @@ Examples
 # SIR, constant rates (beta is the per-pair rate from the <reaction>, i.e. already / N)
 python compute_rt.py sir.traj --beta 3.65e-4 --gamma 29.63 --psi 0.79
 
-# SIR, beta changes at t=0.1, 0.25 and 0.4; psi switches off at t=0.5
+# SIR, beta changes at t=0.1, 0.25 and 0.4; psi switches off at t=0.5 and gamma rises by the
+# sampling rate that stops (sampled individuals are now plain removals, so R_t does not jump)
 python compute_rt.py sir.traj \
     --beta 6e-4 2e-4 4.5e-4 2.5e-4 --beta-times 0.1 0.25 0.4 \
-    --gamma 29.63 --psi 0.79 0 --psi-times 0.5 -o rt.csv --plot rt.png
+    --gamma 29.63 30.42 --gamma-times 0.5 --psi 0.79 0 --psi-times 0.5 \
+    -o rt.csv --plot rt.png
 
 # SIR, unknown rates: give the change times, estimate the values from the trajectory
 python compute_rt.py sir.traj --estimate --beta-times 0.1 0.25 0.4 --psi-times 0.5
 
-# birth-death skyline: R_t over 0.5 years with lambda changing at 0.2 and 0.4
+# birth-death skyline: R_t from the start to 0.5 years, lambda changing at 0.2 and 0.4
 python compute_rt.py --model birth_death --period-end 0.5 \
     --beta 99.6 60 40 --beta-times 0.2 0.4 --gamma 71.175 --psi 1.825 -o rt.csv
 
 # birth-death with its trajectory: section means from the events of the simulated tree
-python compute_rt.py bd.traj --model birth_death --config bd.toml --sampling-stop 0.5 \
-    --period-end 0.5 --n-sections 10 --start-date 2002.0 -o sections.csv --plot rt.png
+python compute_rt.py bd.traj --model birth_death --config bd.toml \
+    --period-end 0.5 --n-sections 10 -o sections.csv --plot rt.png
 
-# trajectory plots (I, sampled, R_t with I; for sir also S, R and S/I/R together)
-python compute_rt.py sir.traj --config sir.toml --sampling-stop 0.5 --period-end 0.5 \
+# observe only the middle of a simulation that lasts 1 year: simulation time 0.25 to 0.75
+python compute_rt.py sir.traj --config sir.toml --period-start 0.25 --period-end 0.75 \
+    --n-sections 10 -o sections.csv --plot rt.png
+
+# trajectory plots (I, sampled, R_t with I; for sir also S, R and S/I/R together); the plots
+# and DIR/stats/ get calendar dates if --start-date (the date of simulation time 0) is given
+python compute_rt.py sir.traj --config sir.toml --period-start 0.25 --period-end 0.75 \
     --n-sections 10 --start-date 2002.0 -o sections.csv --plot-dir plots/
 
 Reading the rates from the simulation config
@@ -68,13 +75,14 @@ Reading the rates from the simulation config
 change_times_death, change_times_sampling, type and (sir only) population_size.
 Everything else is passed on the command line as usual. For a rate, anything given on
 the command line (--X and/or --X-times) replaces that rate's config entry as a whole.
-The config does not say when sampling stops (max_time minus the sequencing delay), so
-tell the script with --sampling-stop (works for both models). From that time on psi is 0
-and the death rate (gamma, or mu in the birth-death model) is higher by the sampling rate
-that stopped: sampled individuals become plain deaths, so gamma + psi and R_t do not jump.
+Everything the script needs about the rates is in the config: if sampling stops towards the
+end of the simulation (the last --sequencing-delay days), the config has that change of the
+sampling rate and the matching rise of the death rate as change times, and the last values
+simply go on to the end of the simulation. The script assumes that the parameters do not
+change otherwise, e.g. in the small last part that the sequencing delay adds.
 
-python compute_rt.py sir.traj --config sim.toml --sampling-stop 0.5 \
-    --period-end 0.5 --n-sections 10 --start-date 2002.0 -o sections.csv --plot rt.png
+python compute_rt.py sir.traj --config sim.toml \
+    --period-end 0.5 --n-sections 10 -o sections.csv --plot rt.png
 
 Several trajectories in one file (sir)
 --------------------------------------
@@ -118,42 +126,40 @@ section on stderr together with the value the rates (and S(t)) give. Notes:
 
 Section averages and the plot (both models, in the same run)
 ------------------------------------------------------------
-Give --n-sections, --period-end and --start-date. The examined period (simulation time 0
-to period_end, or see "Sequencing delay" below) is cut into equally long sections and the
-TIME-WEIGHTED mean of --variable (R or growth_rate) is computed in each one. --start-date
-is the date on which section_1 starts, as a decimal year (e.g. 2002.0); simulation time
-is in years, so the last section ends at start + period_end.
+The observed period is the part of the simulation that is examined. It runs from
+--period-start (default 0) to --period-end, both in simulation time, in years from the start
+of the simulation (0 is the start). For a simulation that lasts 1 year, observing the middle
+half is --period-start 0.25 --period-end 0.75. With --n-sections the period is cut into
+equally long sections and the mean of --variable (R or growth_rate) is computed in each one
+(from the events of the trajectory, see above). Only the observed period is used for the
+numbers; everything before --period-start and after --period-end is ignored.
 
-Dates in the CSV are written as YYYY-MM-DD. A decimal year is converted to the calendar
-day that contains that instant: the integer part is the year, the fraction is the elapsed
-share of that year (365 or 366 days), so 2002.0 -> 2002-01-01 and 2002.5 -> 2002-07-02.
-The end_date of one section is the start_date of the next.
+--start-date YEAR is the calendar date of the start of the simulation (simulation time 0), as
+a decimal year (e.g. 2002.0). It is optional and only decides how the time axis of the
+plots and of DIR/stats/ is written: with it as dates, without it as years since the start.
+The section CSV never contains dates: its start and end columns are simulation time.
 
 Sequencing delay
 ----------------
---sequencing-delay DAYS (default 0) models a perfect wastewater surveillance whose data
-arrive DAYS days before the sequencing data. With l = --period-end (the length of the
-sequencing period, in years) and delta = DAYS / 365 years, the simulation lasts l + delta:
-  * simulation time 0 is the date --start-date minus DAYS days (2002.0 and 14 days: the
-    outbreak starts on 2001-12-18). The plots and the dates in DIR/stats/ start there.
-  * the sections cover simulation time delta to delta + l: the first DAYS days are not used
-    (wastewater data) and the DAYS days after time l are. Section_1 starts on --start-date
-    and the last section ends on --start-date + l, so the dates in the CSV do not change.
-  * every time-series plot shows the whole simulation with two vertical lines: at time delta
-    (= --start-date) "Earliest used wastewater data" and at time l (= --start-date + l -
-    DAYS days) "Latest possible sequenced sample".
---sampling-stop is a time in the simulation and is not changed; if sampling stops DAYS
-days before the end of the simulation, that time is l = --period-end, the second line.
+--sequencing-delay DAYS (default 0) is kept for now but changes nothing: the simulation is
+DAYS days longer than the sequencing period (wastewater data arrive DAYS days before the
+sequencing data), but simulation time 0 stays the start of the simulation (and --start-date),
+the observed period is exactly --period-start to --period-end, and the plots have no extra
+line for it. The rates are assumed not to change in the small last part of the simulation
+that the delay adds, except as written in the config.
 
-Output columns:  section (section_1, ...), variable (R / growth_rate), start_date,
-                 end_date (YYYY-MM-DD), mean, sd
+Output columns:  section (section_1, ...), variable (R / growth_rate), start, end
+                 (the limits of the section in simulation time, years: the first section
+                 starts at --period-start and the last one ends at --period-end), mean, sd
   * sd is not measured: it is the constant given by --sd (default 0.05).
   * Time with no infecteds (I = 0) is ignored (sir).
   * Rate changes inside a section are handled exactly.
   * --timepoints-out FILE also saves the underlying table: per logged time point (sir) or
     per constant-rate interval (birth_death).
-  * --plot FILE.png draws R_t (or growth rate) over time with the section means on top.
-    The x axis shows calendar dates if --start-date is given, else years since the start.
+  * --plot FILE.png draws R_t (or growth rate) over the whole simulation with the section
+    means on top and two vertical lines, "Start of observed period" and "End of observed
+    period". The x axis shows calendar dates if --start-date is given, else years since the
+    start.
   * --plot-priors adds each section's prior, Normal(section mean, --sd), as a density
     shape centred in the section (drawn over mean +- 3 sd), i.e. exactly the mean and sd
     columns of the CSV.
@@ -170,10 +176,9 @@ Output columns:  section (section_1, ...), variable (R / growth_rate), start_dat
                                       curve; sir: beta * S(t) / (gamma + psi) at every logged
                                       time point, i.e. the R_t curve of the epidemic
       (growth_rate_given.png with --variable growth_rate)
-    In the population plots the whole trajectory is drawn and a vertical line marks
-    --period-end if given; the R_t plot looks like --plot and stops at the end of the
-    examined period. The x axis follows --start-date like --plot does. Dotted lines mark rate
-    change times.
+    All plots show the whole simulation with the two vertical lines of the observed period,
+    like --plot; the section means are only inside the observed period. The x axis follows
+    --start-date like --plot does. Dotted lines mark rate change times.
     The plotted populations are also written to DIR/stats/ as tables with two columns:
         infected_I.csv, sampled.csv, removed_R.csv (sir only)      columns: date, size
     One row per logged time point, date with the time of day (YYYY-MM-DD HH:MM:SS; if several
@@ -186,8 +191,6 @@ Without --n-sections the script writes the table itself (default rt.csv) instead
 Input columns of a .traj: Sample, t, population, index, value (tab separated).
 """
 import argparse
-import calendar
-import datetime as dt
 import sys
 from pathlib import Path
 
@@ -487,19 +490,6 @@ def fmt(x):
     return "nan" if np.isnan(x) else f"{x:.6g}"
 
 
-def decimal_year_to_date(x):
-    """Calendar day containing the instant given as a decimal year.
-
-    2002.0 is 1 Jan 2002 00:00; the fraction is the elapsed share of that calendar year
-    (365 or 366 days), so 2002.5 is noon on 2 Jul 2002 -> 2002-07-02. Instants map to the
-    day that contains them (no rounding up).
-    """
-    year = int(np.floor(x))
-    ndays = 366 if calendar.isleap(year) else 365
-    day = int(np.floor((x - year) * ndays + 1e-6))      # 1e-6: float noise at exact days
-    return dt.date(year, 1, 1) + dt.timedelta(days=day)
-
-
 def decimal_year_to_datetime(x):
     """Instants given as decimal years -> numpy datetime64[s] (array or scalar).
 
@@ -513,46 +503,89 @@ def decimal_year_to_datetime(x):
     return jan1 + seconds.astype("timedelta64[s]")
 
 
-DAYS_PER_YEAR = 365.0     # a sequencing delay of d days is d / 365 years of simulation time
-
-
-def time_axis(t, x0, has_start, delay=0):
+def time_axis(t, x0, has_start):
     """Simulation time t (years) as it is plotted: calendar datetimes if the start date (x0,
-    a decimal year) is known, else the plain number of years since the start of the
-    simulation. With a sequencing delay (days) the start date belongs to simulation time
-    delay / 365, not to time 0: time 0, the start of the outbreak, is `delay` days earlier."""
+    a decimal year: the date of simulation time 0) is known, else the plain number of years
+    since the start of the simulation."""
     t = np.asarray(t, dtype=float)
     if not has_start:
         return t
-    return decimal_year_to_datetime(x0 + t - delay / DAYS_PER_YEAR)
+    return decimal_year_to_datetime(x0 + t)
 
 
-WASTEWATER_LABEL = "Earliest used wastewater data"
-SEQUENCED_LABEL = "Latest possible sequenced sample"
+START_LABEL = "Start of observed period"
+END_LABEL = "End of observed period"
+
+LINE_EXT = 8          # points by which a marked line reaches above the axes (it carries its text)
+ROW_PT = 11           # height of one row of text above the axes
+CHAR_PT = 4.3         # width of one character of the 8 pt labels, for placing them
 
 
-LINE_EXT = 8          # points by which the two lines reach above the axes (they carry the text)
-LABEL_PAD = 24        # points of room above the axes for lines + text (the title is lifted)
+def observed_marks(period_start, period_end):
+    """The vertical lines of the time-series plots as (simulation time, text, side) with side
+    +1 = the text runs to the right of its line, -1 = to the left: the start and the end of the
+    observed period (none if the end is not given)."""
+    if period_end is None:
+        return []
+    return [(period_start, START_LABEL, 1), (period_end, END_LABEL, -1)]
 
 
-def mark_delay_lines(ax, T, delay, length, color, label=True, lw=0.8):
-    """Draw the two lines that a sequencing delay (days) adds to a time axis, as vertical lines:
-    at simulation time delta = delay / 365 ("Earliest used wastewater data": the date
-    --start-date, where section_1 starts) and at simulation time `length` = --period-end
-    ("Latest possible sequenced sample": --start-date + length - delay). The simulation lasts
-    length + delta. T maps simulation time to the plotted x value. With label=True the lines
-    reach LINE_EXT points above the axes and carry their text there (the title has to leave
-    LABEL_PAD points of room); otherwise only the lines are drawn."""
-    delta = delay / DAYS_PER_YEAR
-    for when, text, side in ((delta, WASTEWATER_LABEL, 1), (length, SEQUENCED_LABEL, -1)):
+def plan_marks(marks, xmax, width_pt=500.0):
+    """Place the texts of the vertical lines above the axes so that nothing overlaps.
+
+    marks: the (time, text, side) of observed_marks; the time axis runs from 0 to xmax.
+    Returns (time, text, side, row) for every mark: the row (1 = lowest, 2, ...) of its text
+    above the axes and the side its text runs to (the wanted one, or the other if that gives
+    fewer rows). A mark's line reaches up to its own row, so a text must not be crossed by the
+    line of a mark in a higher row, and two texts in one row must not touch."""
+    import itertools
+    n = len(marks)
+    best, best_cost = None, None
+    for rows in itertools.product(range(1, n + 1), repeat=n):
+        for flips in itertools.product((1, -1), repeat=n):
+            sides = [m[2] * f for m, f in zip(marks, flips)]
+            spans = []
+            for m, side in zip(marks, sides):
+                pos, size = m[0] / xmax, len(m[1]) * CHAR_PT / width_pt
+                spans.append((pos, pos + size) if side > 0 else (pos - size, pos))
+            ok = all(-0.02 <= lo and hi <= 1.02 for lo, hi in spans)
+            for i in range(n):
+                for j in range(n):
+                    if not ok or i == j:
+                        continue
+                    lo, hi = spans[i]
+                    if rows[i] == rows[j] and i < j and lo < spans[j][1] + 0.01 \
+                            and spans[j][0] - 0.01 < hi:
+                        ok = False                       # two texts in one row touch
+                    if rows[j] > rows[i] and lo - 0.005 < marks[j][0] / xmax < hi + 0.005:
+                        ok = False                       # the line j crosses the text i
+            if ok:
+                cost = (max(rows), sum(f < 0 for f in flips), sum(rows))
+                if best_cost is None or cost < best_cost:
+                    best, best_cost = (rows, sides), cost
+    rows, sides = best if best else ([1 + k for k in range(n)], [m[2] for m in marks])
+    return [(m[0], m[1], side, row) for m, side, row in zip(marks, sides, rows)]
+
+
+def label_pad(placed):
+    """Points above the axes that the lines and their texts need (the title sits above)."""
+    return 6.0 if not placed else LINE_EXT + 16 + ROW_PT * (max(m[3] for m in placed) - 1)
+
+
+def mark_lines(ax, T, placed, color, label=True, lw=0.8):
+    """Draw the vertical lines of plan_marks. With label=True they reach above the axes and
+    carry their texts there, in their rows (the title has to leave label_pad(placed) points of
+    room); otherwise only the lines are drawn."""
+    for when, text, side, row in placed:
         ax.axvline(T(when), color=color, lw=lw, zorder=1)
-        if label:        # the text sits above the axes, on the examined-period side of its line
+        if label:
+            top = LINE_EXT + ROW_PT * (row - 1)
             ax.annotate("", xy=(T(when), 1), xycoords=("data", "axes fraction"),
-                        xytext=(0, LINE_EXT), textcoords="offset points",
+                        xytext=(0, top), textcoords="offset points",
                         arrowprops=dict(arrowstyle="-", color=color, lw=lw, shrinkA=0,
                                         shrinkB=0), annotation_clip=False)
             ax.annotate(text, xy=(T(when), 1), xycoords=("data", "axes fraction"),
-                        xytext=(3 * side, LINE_EXT), textcoords="offset points",
+                        xytext=(3 * side, top), textcoords="offset points",
                         ha="left" if side > 0 else "right", va="bottom", fontsize=8,
                         color=color, annotation_clip=False)
 
@@ -567,53 +600,48 @@ def format_time_axis(ax, has_start):
         ax.ticklabel_format(axis="x", useOffset=False)
 
 
-def write_sections(path, edges, means, variable, dates, sd, notes=None):
-    """Write the section CSV (dates as YYYY-MM-DD) and echo it to stderr.
-    dates: the n+1 section boundaries as datetime.date; notes: optional text per section
-    that is only echoed to stderr (not written to the CSV)."""
+def write_sections(path, edges, means, variable, sd, notes=None):
+    """Write the section CSV and echo it to stderr. start and end are the section limits in
+    simulation time (years); notes: optional text per section that is only echoed to stderr
+    (not written to the CSV)."""
     n = len(means)
     ensure_parent(path)
     pd.DataFrame({
         "section": [f"section_{k + 1}" for k in range(n)],
         "variable": variable,
-        "start_date": [d.isoformat() for d in dates[:-1]],
-        "end_date": [d.isoformat() for d in dates[1:]],
+        "start": np.round(edges[:-1], 10),
+        "end": np.round(edges[1:], 10),
         "mean": means,
         "sd": sd,
     }).to_csv(path, index=False)
     print(f"Wrote {n} sections to {path}", file=sys.stderr)
-    if any(dates[k] == dates[k + 1] for k in range(n)):
-        print("WARNING: some sections are shorter than one day, so their start_date and "
-              "end_date are the same calendar day.", file=sys.stderr)
     for k in range(n):
         note = "" if np.isfinite(means[k]) else "   (no infecteds / no data)"
         if notes is not None:
             note += f"   {notes[k]}"
-        print(f"  section_{k + 1}  [{edges[k]:.4f}, {edges[k + 1]:.4f}) y  "
-              f"{dates[k]} -> {dates[k + 1]}  mean {variable} = {fmt(means[k])}{note}",
-              file=sys.stderr)
+        print(f"  section_{k + 1}  [{edges[k]:.4f}, {edges[k + 1]:.4f})  "
+              f"mean {variable} = {fmt(means[k])}{note}", file=sys.stderr)
 
 
 def make_plot(path, x, y, variable, x0, has_start, xmax, change_times, edges, means,
               prior_sd=None, mean_label="section mean", curve_label=None, title=None,
-              delay=0, period_end=None):
+              marks=()):
     """Step plot of R_t (or growth rate) with optional section means and priors.
 
     x, y are the step vertices (value y[i] holds from x[i] to x[i+1]), in simulation
     time; the x axis runs from time 0 to xmax (if given). If the start date is known
-    (has_start, x0 = its decimal year) the x axis shows calendar dates, otherwise years
-    since the start of the simulation. delay is the sequencing delay in days (see
-    time_axis); with a delay and period_end (the length l of the sequencing period) the two
-    lines of mark_delay_lines are drawn. With prior_sd, the Normal(mean, prior_sd) of every
-    section is drawn as a vertical density shape centred in the section (shown over
-    mean +- 3 sd, its peak is scaled to 90% of the section's width).
+    (has_start, x0 = the decimal year of simulation time 0) the x axis shows calendar dates,
+    otherwise years since the start of the simulation. marks: the vertical lines of
+    observed_marks. With prior_sd, the Normal(mean, prior_sd) of every section is drawn as a
+    vertical density shape centred in the section (shown over mean +- 3 sd, its peak is
+    scaled to 90% of the section's width).
     """
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     def T(t):                                            # simulation time -> plotted x value
-        return time_axis(t, x0, has_start, delay)
+        return time_axis(t, x0, has_start)
 
     label = "$R_t$" if variable == "R" else "growth rate"
     fig, ax = plt.subplots(figsize=(8, 4.2))
@@ -621,9 +649,8 @@ def make_plot(path, x, y, variable, x0, has_start, xmax, change_times, edges, me
     ax.axhline(1 if variable == "R" else 0, color="grey", ls="--", lw=0.8)
     for ct in change_times:
         ax.axvline(T(ct), color="grey", ls=":", lw=0.6)
-    marked = delay > 0 and period_end is not None
-    if marked:
-        mark_delay_lines(ax, T, delay, period_end, "dimgray")
+    placed = plan_marks(list(marks), xmax) if marks else []
+    mark_lines(ax, T, placed, "dimgray")
     if means is not None:
         first = True
         for k in range(len(means)):
@@ -655,7 +682,7 @@ def make_plot(path, x, y, variable, x0, has_start, xmax, change_times, edges, me
     ax.set_xlabel("date" if has_start else "time (years since start)")
     ax.set_ylabel(label)
     if title:
-        ax.set_title(title, fontsize=10, pad=LABEL_PAD if marked else 6)
+        ax.set_title(title, fontsize=10, pad=label_pad(placed))
     ax.legend()
     fig.tight_layout()
     ensure_parent(path)
@@ -685,8 +712,8 @@ def spread_labels(ys, gap):
     return out
 
 
-def make_population_plots(plot_dir, w, model, sample, x0, has_start, period_end, rt_x, rt_y,
-                          variable, change_times, has_sampled=True, delay=0):
+def make_population_plots(plot_dir, w, model, sample, x0, has_start, marks, rt_x, rt_y,
+                          variable, change_times, has_sampled=True):
     """Trajectory plots, one PNG each, all written to plot_dir:
 
       infected_I.png, sampled.png               (both models)
@@ -696,12 +723,9 @@ def make_population_plots(plot_dir, w, model, sample, x0, has_start, period_end,
 
     w holds the logged trajectory of one sample (columns t, I, sampled, and for sir S and
     removed). rt_x, rt_y are the step vertices of R_t (or the growth rate) in simulation time.
-    With has_start (x0 = the start date as a decimal year) the x axis shows calendar dates,
-    otherwise years since the start of the simulation; delay is the sequencing delay in days
-    (see time_axis). period_end is the length l of the examined period (--period-end), or
-    None: with a delay two grey lines mark "Earliest used wastewater data" (time delay/365)
-    and "Latest possible sequenced sample" (time l), see mark_delay_lines; without a delay
-    one line marks the end of the examined period.
+    With has_start (x0 = the decimal year of simulation time 0) the x axis shows calendar
+    dates, otherwise years since the start of the simulation. The whole trajectory is drawn;
+    marks are the vertical lines of observed_marks (start and end of the observed period).
     """
     import matplotlib
     matplotlib.use("Agg")
@@ -711,11 +735,11 @@ def make_population_plots(plot_dir, w, model, sample, x0, has_start, period_end,
     t = w["t"].to_numpy()
 
     def T(s):                                            # simulation time -> plotted x value
-        return time_axis(s, x0, has_start, delay)
+        return time_axis(s, x0, has_start)
 
     x = T(t)
-    t_hi = max(float(t.max()),
-               period_end + delay / DAYS_PER_YEAR if period_end is not None else 0.0)
+    t_hi = max([float(t.max())] + [m[0] for m in marks])
+    placed = plan_marks(list(marks), t_hi) if marks else []
     xlabel = "date" if has_start else "time (years since start)"
     where = f"trajectory {sample}"
     var_label = "$R_t$" if variable == "R" else "growth rate (per year)"
@@ -734,20 +758,10 @@ def make_population_plots(plot_dir, w, model, sample, x0, has_start, period_end,
         ax.set_xlim(T(0.0), T(t_hi))
         for ct in change_times:
             ax.axvline(T(ct), color=BASELINE, ls=":", lw=0.8, zorder=0)
-        if period_end is not None:
-            if delay > 0:
-                mark_delay_lines(ax, T, delay, period_end, INK_2, label=mark_end)
-            else:
-                ax.axvline(T(period_end), color=INK_2, lw=0.8, zorder=1)
-                if mark_end:
-                    ax.annotate("end of examined period", xy=(T(period_end), 1),
-                                xycoords=("data", "axes fraction"), xytext=(-4, -4),
-                                textcoords="offset points", ha="right", va="top",
-                                fontsize=8, color=INK_2)
+        mark_lines(ax, T, placed, INK_2, label=mark_end)
 
-    def title(ax, text):                  # with the two delay labels the title sits higher
-        pad = LABEL_PAD if delay > 0 and period_end is not None else 6.0
-        ax.set_title(text, loc="left", fontsize=10, color=INK, pad=pad)
+    def title(ax, text):                  # with the labels of the lines the title sits higher
+        ax.set_title(text, loc="left", fontsize=10, color=INK, pad=label_pad(placed))
 
     def save(fig, name):
         path = Path(plot_dir) / name
@@ -785,26 +799,26 @@ def make_population_plots(plot_dir, w, model, sample, x0, has_start, period_end,
         for c in cols:
             ax.step(x, w[c].to_numpy(), where="post", lw=1.2, color=POP_COLOR[c],
                     label=POP_NAME[c])
-        labelled = delay > 0 and period_end is not None      # the two delay labels
-        style(ax, mark_end=labelled)
+        style(ax, mark_end=True)
         top = max(float(w[c].max()) for c in cols)
         ends = [float(w[c].iloc[-1]) for c in cols]
         # keep each label inside the axes (a line ending at 0 would put its label on the axis)
-        placed = spread_labels(np.maximum(ends, 0.03 * top), 0.06 * top)
-        for c, y_end, y_lab in zip(("S", "I", "R"), ends, placed):
+        label_y = spread_labels(np.maximum(ends, 0.03 * top), 0.06 * top)
+        for c, y_end, y_lab in zip(("S", "I", "R"), ends, label_y):
             ax.annotate(c, xy=(x[-1], y_lab), xytext=(6, 0), textcoords="offset points",
                         ha="left", va="center", fontsize=9, color=INK_2, annotation_clip=False)
             if abs(y_lab - y_end) > 1e-9:                    # label was moved: add a leader
                 ax.plot([x[-1], x[-1]], [y_end, y_lab], color=BASELINE, lw=0.6)
-        ax.set_ylim(0, max(top, float(np.max(placed))) * 1.05)
+        ax.set_ylim(0, max(top, float(np.max(label_y))) * 1.05)
         ax.set_xlim(T(0.0), T(1.04 * t_hi))                  # room for the end labels
         ax.set_xlabel(xlabel)
         ax.set_ylabel("individuals")
         title(ax, f"S, I and R, {where}")
         legend_at = ax.transAxes
-        if labelled:                         # one row higher, the labels use the row above the axes
+        if placed:                           # one row higher, the labels use the rows above the axes
             from matplotlib.transforms import ScaledTranslation
-            legend_at = ax.transAxes + ScaledTranslation(0, LABEL_PAD / 72, fig.dpi_scale_trans)
+            legend_at = ax.transAxes + ScaledTranslation(0, label_pad(placed) / 72,
+                                                         fig.dpi_scale_trans)
         ax.legend(loc="lower right", bbox_to_anchor=(1.0, 1.0), bbox_transform=legend_at,
                   ncol=3, frameon=False, fontsize=9, labelcolor=INK_2, handlelength=1.6)
         save(fig, "SIR.png")
@@ -826,21 +840,19 @@ def make_population_plots(plot_dir, w, model, sample, x0, has_start, period_end,
 
 
 def save_population_stats(plot_dir, w, model, x0, has_start, has_sampled=True,
-                          change_times=(), delay=0):
+                          change_times=()):
     """Write the trajectories that the population plots show, one CSV per population, into
     <plot_dir>/stats: infected_I.csv, sampled.csv (cumulative) and, for sir, removed_R.csv.
 
     Columns: date, size. One row per logged time point, the date with the time of day
-    (YYYY-MM-DD HH:MM:SS; with a sequencing delay the file starts `delay` days before the
-    start date, see time_axis); if several logged points fall in the same second the last
-    one is kept. Without a start date there
-    are no dates: the first column is then `time`, in years since the start of the
+    (YYYY-MM-DD HH:MM:SS, simulation time 0 being the start date); if several logged points
+    fall in the same second the last one is kept. Without a start date there are no dates: the first column is then `time`, in years since the start of the
     simulation. The rows that the sir calculation inserts at the rate change times (state
     carried forward, not logged by the simulation) are left out."""
     w = w[~w["t"].isin(change_times)]
     t = w["t"].to_numpy()
     if has_start:
-        when = pd.Series(time_axis(t, x0, True, delay)).dt.strftime("%Y-%m-%d %H:%M:%S")
+        when = pd.Series(time_axis(t, x0, True)).dt.strftime("%Y-%m-%d %H:%M:%S")
         first = "date"
     else:
         when, first = pd.Series(t), "time"
@@ -881,13 +893,6 @@ def main():
                         "sir population_size (beta = birth_rate / population_size). For a "
                         "rate, anything given on the command line (--X and/or --X-times) "
                         "replaces that rate's config entry completely")
-    p.add_argument("--sampling-stop", type=float, metavar="T",
-                   help="sampling is switched off from time T on: appends a change time T "
-                        "and a sampling rate 0 to psi, and raises the death rate gamma from T "
-                        "on by the sampling rate that stops, so that gamma + psi (and R_t) "
-                        "does not jump (rates from the config or the command line; an "
-                        "estimated gamma needs no raise, and a gamma that already has a "
-                        "change time at T is taken as given)")
     p.add_argument("--estimate", action="store_true",
                    help="estimate every rate whose values are not given, per interval, from "
                         "the trajectory (sir; birth_death if a .traj is given). The section "
@@ -904,27 +909,26 @@ def main():
     p.add_argument("--removed", default="removed", help="removed population name (default removed)")
     p.add_argument("--sampled", default="sampled", help="sampled population name (default sampled)")
     p.add_argument("--start-date", type=float, metavar="YEAR",
-                   help="date on which the examined period starts (= section_1 starts), as a "
-                        "decimal year, e.g. 2002.0. Simulation time 0 is this date, or "
-                        "--sequencing-delay days earlier. Needed in section mode for the "
-                        "dates in the CSV; also puts calendar dates on the x axis of the "
-                        "plots and in the files written by --plot-dir")
+                   help="date of the start of the simulation (simulation time 0) as a decimal "
+                        "year, e.g. 2002.0. Optional: it only puts calendar dates on the x axis "
+                        "of the plots and in the files written by --plot-dir (without it the "
+                        "x axis is in years since the start of the simulation). The section "
+                        "CSV does not contain dates")
+    p.add_argument("--period-start", type=float, default=0.0, metavar="T",
+                   help="start of the observed period in simulation time (years), e.g. 0.25 "
+                        "for a simulation that lasts 1 year (default 0)")
+    p.add_argument("--period-end", type=float, metavar="T",
+                   help="end of the observed period in simulation time (years), e.g. 0.75. "
+                        "Required for birth_death and for sections; for sir without sections "
+                        "it only marks the period in the plots")
+    p.add_argument("--n-sections", type=int, metavar="N",
+                   help="section mode: number of equally long sections of the observed "
+                        "period, from --period-start to --period-end")
     p.add_argument("--sequencing-delay", type=int, default=0, metavar="DAYS",
                    help="days by which the wastewater data arrive before the sequencing data "
-                        "(default 0). The simulation then lasts --period-end + DAYS/365 "
-                        "years and starts DAYS days before --start-date. The sections "
-                        "skip the first DAYS/365 years and use the last ones, but still "
-                        "start on --start-date. The plots show two lines, 'Earliest used "
-                        "wastewater data' (--start-date) and 'Latest possible sequenced "
-                        "sample' (--start-date + --period-end - DAYS days)")
-    p.add_argument("--period-end", type=float, metavar="T",
-                   help="length l of the sequencing period in years; the examined period "
-                        "(the sections) is as long. It starts at simulation time 0 or, with "
-                        "--sequencing-delay, at DAYS/365. Required for birth_death and for "
-                        "sections; for sir without sections it only limits the plot")
-    p.add_argument("--n-sections", type=int, metavar="N",
-                   help="section mode: number of equally long sections of the examined period "
-                        "(simulation time 0 to --period-end; see --sequencing-delay)")
+                        "(default 0). Kept for now but without any effect: the start of the "
+                        "simulation stays at time 0 and the observed period is exactly "
+                        "--period-start to --period-end")
     p.add_argument("--variable", choices=["R", "growth_rate"], default="R",
                    help="section mode / plot: variable to use (default R)")
     p.add_argument("--sd", type=float, default=0.05,
@@ -963,37 +967,24 @@ def main():
             sys.exit("Section mode needs both --n-sections and --period-end.")
         if a.n_sections < 1:
             sys.exit("--n-sections must be >= 1.")
-        if a.start_date is None:
-            sys.exit("Section mode needs --start-date YEAR (the date on which section_1 "
-                     "starts, as a decimal year such as 2002.0) for the dates of the sections.")
-    if a.period_end is not None and a.period_end <= 0:
-        sys.exit("--period-end must be > 0.")
+    if not np.isfinite(a.period_start) or a.period_start < 0:
+        sys.exit("--period-start must be a number >= 0 (simulation time in years).")
+    if a.period_end is not None and not (np.isfinite(a.period_end)
+                                         and a.period_end > a.period_start):
+        sys.exit(f"--period-end must be a number greater than --period-start "
+                 f"({a.period_start:g}).")
+    if a.period_end is None and a.period_start > 0:
+        sys.exit("--period-start needs --period-end.")
     if a.plot_dir and a.traj is None:
         sys.exit("--plot-dir plots the trajectory, so it needs the .traj file (first argument).")
     if a.sequencing_delay < 0:
         sys.exit("--sequencing-delay must be >= 0 (days).")
-    if a.start_date is not None:
-        if not np.isfinite(a.start_date):
-            sys.exit("--start-date must be a finite number such as 2002.0.")
-        if section_mode and not (1 <= a.start_date and a.start_date + a.period_end < 9999):
-            sys.exit("--start-date + --period-end must fall between the years 1 and 9998 "
-                     "to be written as calendar dates.")
-    sec_dates = None                       # the n+1 section boundaries as calendar dates
-    if section_mode:
-        e = np.linspace(0.0, a.period_end, a.n_sections + 1)
-        sec_dates = [decimal_year_to_date(float(x)) for x in np.round(a.start_date + e, 10)]
-    # The examined period in simulation time [t_lo, t_hi]. A sequencing delay skips the first
-    # delay / 365 years of the simulation (the sections start on --start-date all the same).
-    delta = a.sequencing_delay / DAYS_PER_YEAR
-    t_lo, t_hi = (delta, delta + a.period_end) if a.period_end is not None else (0.0, None)
-    if a.sequencing_delay:
-        if t_hi is None:
-            print("Note: without --period-end the sequencing delay changes no numbers; it only "
-                  "moves the dates of the plots and of DIR/stats/.", file=sys.stderr)
-        else:
-            print(f"Sequencing delay {a.sequencing_delay} days = {delta:.5f} years: the simulation "
-                  f"is expected to last {t_hi:.4f} years (period {a.period_end:g} + delay); the "
-                  f"sections use simulation time {t_lo:.4f} to {t_hi:.4f}.", file=sys.stderr)
+    if a.start_date is not None and not np.isfinite(a.start_date):
+        sys.exit("--start-date must be a finite number such as 2002.0.")
+    if a.start_date is not None and not (1 <= a.start_date < 9998):
+        sys.exit("--start-date must be a year between 1 and 9997.")
+    # The observed period in simulation time [t_lo, t_hi] (t_hi is None if it is not given).
+    t_lo, t_hi = a.period_start, a.period_end
     if a.plot_priors:
         if not (a.plot and section_mode):
             sys.exit("--plot-priors needs --plot FILE and section mode (--n-sections).")
@@ -1074,29 +1065,6 @@ def main():
             source[r] = f"from config: {how}"
         else:
             spec[r], source[r] = (None, []), "given"
-    death_takes_over = False       # gamma still has to be raised by the sampling rate that stops
-    if a.sampling_stop is not None:
-        vals, times = spec["psi"]
-        if times and a.sampling_stop <= times[-1]:
-            sys.exit(f"--sampling-stop ({a.sampling_stop}) must be after the last psi change "
-                     f"time ({times[-1]}).")
-        spec["psi"] = (None if vals is None else list(vals) + [0.0], list(times) + [a.sampling_stop])
-        source["psi"] += f"; sampling stops at t={a.sampling_stop:g}"
-        # What psi loses the death rate gains, so gamma + psi (and R_t) does not jump. gamma
-        # gets a change time at the stop in any case (an estimate then sees both sides of it).
-        gvals, gtimes = spec["gamma"]
-        if any(np.isclose(a.sampling_stop, gtimes)):
-            print(f"Note: gamma already has a change time at t={a.sampling_stop:g}, so it is "
-                  f"taken as given: gamma is not raised by the sampling rate.", file=sys.stderr)
-        else:
-            new_times = sorted(list(gtimes) + [a.sampling_stop])
-            if gvals is None:                      # estimated from the trajectory: no raise needed
-                spec["gamma"] = (None, new_times)
-            else:
-                old_gamma = PiecewiseRate("gamma", gvals, gtimes)
-                starts = np.concatenate([[-np.inf], new_times])
-                spec["gamma"] = ([float(old_gamma.at(x)) for x in starts], new_times)
-                death_takes_over = True
     rates = {r: PiecewiseRate(r, *spec[r]) for r in RATES}
 
     # ---- fill in missing values by estimation (needs the trajectory) -----------
@@ -1115,14 +1083,6 @@ def main():
             rates[r].values = vals
             source[r] = "estimated, events per interval = " + ",".join(map(str, counts))
 
-    if death_takes_over:
-        # psi's last change time is the stop, so its next-to-last value is the rate that stops
-        psi_stopped = float(rates["psi"].values[-2])
-        starts = rates["gamma"].intervals()[:-1]
-        rates["gamma"].values = rates["gamma"].values + psi_stopped * (starts >= a.sampling_stop)
-        source["gamma"] += (f"; + {psi_stopped:g} (the sampling rate that stops) from "
-                            f"t={a.sampling_stop:g}")
-
     names = BD_NAMES if model == "birth_death" else {r: r for r in RATES}
     print("Rates used (value per interval; change times in brackets):", file=sys.stderr)
     for r in RATES:
@@ -1133,7 +1093,10 @@ def main():
     change_times = np.unique(np.concatenate([rates[r].times for r in RATES]))
     edges = means = None
     plot_x = plot_y = None
-    xmax = t_hi                          # the plots end with the examined period
+    # The plots show the whole simulation: from time 0 to the end of the trajectory (birth_death
+    # without a trajectory: to the end of the observed period).
+    sim_end = float(w["t"].max()) if w is not None else None
+    xmax = max(x for x in (sim_end, t_hi) if x is not None)
 
     if model == "birth_death":
         # ---- birth-death skyline: R_t is a step function of the rates --------------
@@ -1155,11 +1118,11 @@ def main():
                 st["n_beta"].astype(int), st["n_gamma"].astype(int), st["n_psi"].astype(int))
             tab["exposure"] = st["exposure"]
             tab["Rt_realized"], tab["growth_rate_realized"] = realized(st)
-            n_jumps = int(np.sum(tr["changed"] & (tr["t1"] < horizon)))
+            n_jumps = int(np.sum(tr["changed"] & (tr["t1"] >= t_lo) & (tr["t1"] < horizon)))
             n_other = int(st["n_unclassified"].sum())
             if n_other:
-                print(f"WARNING: {n_other} of {n_jumps} changes of the trajectory before "
-                      f"t={horizon:g} are not a single birth, death or sampling (is the "
+                print(f"WARNING: {n_other} of {n_jumps} changes of the trajectory between "
+                      f"t={t_lo:g} and t={horizon:g} are not a single birth, death or sampling (is the "
                       f"trajectory logged at every event?); the realized estimates miss them.",
                       file=sys.stderr)
         print("R_t per constant-rate interval:", file=sys.stderr)
@@ -1189,7 +1152,7 @@ def main():
                 notes = [f"({int(st['n_beta'][k])} births, {int(st['n_gamma'][k])} deaths, "
                          f"{int(st['n_psi'][k])} samplings; from the rates: {fmt(nominal[k])})"
                          for k in range(len(means))]
-            write_sections(out_path, edges, means, a.variable, sec_dates, a.sd, notes)
+            write_sections(out_path, edges, means, a.variable, a.sd, notes)
             if a.timepoints_out:
                 ensure_parent(a.timepoints_out)
                 tab.to_csv(a.timepoints_out, index=False)
@@ -1198,14 +1161,12 @@ def main():
             ensure_parent(out_path)
             tab.to_csv(out_path, index=False)
             print(f"Wrote {len(tab)} intervals to {out_path}", file=sys.stderr)
-        # The plots show the whole simulation, from time 0; with a sequencing delay that
-        # includes the first delta years, which the sections do not use.
-        plot_changes = change_times[(change_times > 0) & (change_times < horizon)]
+        # The plots show the whole simulation, from time 0, not only the observed period.
+        plot_changes = change_times[(change_times > 0) & (change_times < xmax)]
         tab_plot = tab
-        if t_lo > 0:
-            bp_plot = np.concatenate([[0.0], plot_changes, [horizon]])
-            tab_plot = bd_intervals(rates, bp_plot)
-        plot_x = np.append(tab_plot["t_start"].to_numpy(), horizon)
+        if t_lo > 0 or xmax > horizon:
+            tab_plot = bd_intervals(rates, np.concatenate([[0.0], plot_changes, [xmax]]))
+        plot_x = np.append(tab_plot["t_start"].to_numpy(), xmax)
         plot_y = np.append(tab_plot[var_col].to_numpy(), tab_plot[var_col].iloc[-1])
     else:
         # ---- SIR: R_t from the trajectory --------------------------------------------
@@ -1246,7 +1207,7 @@ def main():
                 notes = [f"({int(st['n_beta'][k])} infections, {int(st['n_gamma'][k])} removals, "
                          f"{int(st['n_psi'][k])} samplings; from the rates and S(t): "
                          f"{fmt(nominal[k])})" for k in range(len(means))]
-            write_sections(out_path, edges, means, a.variable, sec_dates, a.sd, notes)
+            write_sections(out_path, edges, means, a.variable, a.sd, notes)
             if a.timepoints_out:
                 ensure_parent(a.timepoints_out)
                 w[cols].to_csv(a.timepoints_out, index=False)
@@ -1277,17 +1238,16 @@ def main():
         print("Note: without --start-date the plots' x axis is in years since the start"
               + (" and the files in stats/ have a 'time' column instead of 'date'."
                  if a.plot_dir else "."), file=sys.stderr)
-    delay = a.sequencing_delay
+    marks = observed_marks(t_lo, t_hi)
     mean_label = "section mean (from trajectory)" if use_traj else "section mean"
     if a.plot:
         make_plot(a.plot, plot_x, plot_y, a.variable, x0, has_start, xmax, plot_changes, edges,
                   means, prior_sd=a.sd if a.plot_priors else None, mean_label=mean_label,
-                  delay=delay, period_end=a.period_end)
+                  marks=marks)
     if a.plot_dir:
-        make_population_plots(a.plot_dir, w, model, a.sample, x0, has_start, a.period_end,
-                              plot_x, plot_y, a.variable, plot_changes, has_sampled, delay)
-        save_population_stats(a.plot_dir, w, model, x0, has_start, has_sampled, change_times,
-                              delay)
+        make_population_plots(a.plot_dir, w, model, a.sample, x0, has_start, marks,
+                              plot_x, plot_y, a.variable, plot_changes, has_sampled)
+        save_population_stats(a.plot_dir, w, model, x0, has_start, has_sampled, change_times)
 
         # The R_t plot of the folder: the given R_t over time (birth_death: lambda / (mu + psi)
         # from the rates; sir: beta * S(t) / (gamma + psi) at every logged time point) with the
@@ -1298,7 +1258,7 @@ def main():
         make_plot(Path(a.plot_dir) / f"{name}_given.png", plot_x, plot_y, a.variable, x0,
                   has_start, xmax, plot_changes, edges, means, mean_label=mean_label,
                   curve_label=f"{vlab} given by {given}", title=f"{vlab} given by {given}",
-                  delay=delay, period_end=a.period_end)
+                  marks=marks)
 
 
 if __name__ == "__main__":

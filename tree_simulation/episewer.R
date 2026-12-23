@@ -2,8 +2,8 @@
 # Run EpiSewer on the CSV files written by run_simulation.py.
 #
 # Usage:
-#   Rscript episewer.R config.yml [--data_dir data/wastewater] [--tree_id 3] \
-#       [--sequencing_delay 5]
+#   Rscript episewer.R config.yml --process_length 1 [--start 0.2] [--end 0.7] \
+#       [--data_dir data/wastewater] [--tree_id 3]
 #
 # Most parameters come from the YAML config file (first argument). All config
 # keys are optional and fall back to the defaults defined in this script;
@@ -16,15 +16,36 @@
 #   incub_mean/sd   mean and sd (days) of the incubation period distribution
 #   load_per_case   particles shed by a single infected
 #   iter_warmup, iter_sampling, chains, cores, seed   Stan settings
-#   num_segments    number of equally long sections (used if breakpoints is empty)
-#   breakpoints     list of dates (or comma-separated string) defining the sections
+#   num_segments    number of equally long sections the window [start, end] is
+#                   cut into (used if breakpoints is empty)
+#   breakpoints     list of dates (or comma-separated string) defining the
+#                   sections; if given, --start/--end/--process_length are not
+#                   used for the sections
 #
 # Command-line arguments (these are NOT read from the config file):
 #   --data_dir         folder containing the tree_<id> subfolders; results are
 #                      written into <data_dir>/tree_<id> (default data/wastewater)
 #   --tree_id          which tree_<id> folder to analyse (default 0)
-#   --sequencing_delay days to skip at the start when building equal sections
-#                      (default 0)
+#   --process_length   exact length of the simulated process in years (required
+#                      unless breakpoints are given in the config)
+#   --start, --end     window of the simulation, in years of simulation time,
+#                      that is cut into num_segments equally long sections.
+#                      E.g. for a 1-year simulation, --start 0.2 --end 0.7 uses
+#                      the part between year 0.2 and year 0.7
+#                      (defaults: start = 0, end = process_length)
+#
+# measurements.csv and flows.csv must contain a `time` column (simulation time
+# in years) next to `date`. It is used to translate start/end into dates and is
+# not passed on to EpiSewer. Parts of the window that lie outside the measured
+# period (e.g. start = 0 or end = process_length, which can be slightly before /
+# after the first / last measurement) are cut to the first / last date in the
+# data.
+#
+# episewer_summary.csv has one row per section and variable (R, growth_rate),
+# plus a "whole_period" row. The columns `start` and `end` give the borders of
+# each section in simulation time (years), e.g. 0.2 for the first section's
+# start and 0.7 for the last section's end in the example above. Breakpoints
+# given as dates in the config are converted to simulation time.
 
 # ----- EpiSewer base parameters -----
 # measurements:
@@ -64,8 +85,10 @@ config_defaults <- list(shed_mean = 8, shed_sd = 5, gen_mean = 3, gen_sd = 2.4,
                         iter_warmup = 500, iter_sampling = 500, chains = 4,
                         cores = 4, seed = 42, num_segments = 1,
                         breakpoints = "") # format for breakpoints: "YYYY-MM-DD,YYYY-MM-DD,..." 
+# process_length and end are NA here on purpose: process_length has no sensible
+# default, and end falls back to process_length (resolved below).
 cli_defaults <- list(data_dir = "data/wastewater", tree_id = 0,
-                     sequencing_delay = 0)
+                     process_length = NA_real_, start = 0, end = NA_real_)
 
 read_config <- function(config_file, defaults, cli_keys) {
     if (!file.exists(config_file))
@@ -109,7 +132,11 @@ parse_cli <- function(args, defaults) {
                  ". Allowed arguments: ",
                  paste0("--", names(defaults), collapse = ", "))
         val <- args[i + 1]
-        out[[key]] <- if (is.numeric(defaults[[key]])) as.numeric(val) else val
+        if (is.numeric(defaults[[key]])) {
+            val <- suppressWarnings(as.numeric(val))
+            if (is.na(val)) stop("Argument ", args[i], " must be a number.")
+        }
+        out[[key]] <- val
         i <- i + 2
     }
     out
@@ -117,8 +144,8 @@ parse_cli <- function(args, defaults) {
 
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) < 1 || startsWith(args[1], "--"))
-    stop("Usage: Rscript episewer.R <config.yml> [--tree_id N] ",
-         "[--data_dir DIR] [--sequencing_delay N]")
+    stop("Usage: Rscript episewer.R <config.yml> --process_length YEARS ",
+         "[--start YEARS] [--end YEARS] [--tree_id N] [--data_dir DIR]")
 opt <- c(read_config(args[1], config_defaults, names(cli_defaults)),
          parse_cli(args[-1], cli_defaults))
 message("Read config from ", args[1])
@@ -133,11 +160,86 @@ measurements[, date := as.Date(date)]
 measurements_sparse <- measurements[seq(3, nrow(measurements), by = 3), ]
 flows[, date := as.Date(date)]
 
-if(opt$breakpoints == ""){
-    break_list <- seq(min(flows$date) + opt$sequencing_delay, max(flows$date), length.out = opt$num_segments+1)
-    breakpoints <- paste(break_list, collapse = ",")
-} else{
+# ---- sections ---------------------------------------------------------------
+# The window [start, end] (years of simulation time) is cut into num_segments
+# equally long sections. The `time` column of flows.csv (one row per day) is
+# used to translate times into dates by linear interpolation; times outside the
+# measured period are mapped to the first / last date in the data.
+time_to_date <- function(t, time_ref, date_ref) {
+    ord <- order(time_ref)
+    d <- approx(x = time_ref[ord], y = as.numeric(date_ref[ord]), xout = t,
+                rule = 2, ties = mean)$y
+    as.Date(round(d), origin = "1970-01-01")
+}
+
+# Inverse of time_to_date(): dates -> simulation time in years. Used when the
+# sections are given as dates in the config, so that episewer_summary.csv can
+# report start/end in simulation time in that case as well. Dates outside the
+# measured period are extrapolated linearly.
+date_to_time <- function(d, time_ref, date_ref) {
+    x <- as.numeric(date_ref)
+    ord <- order(x)
+    x <- x[ord]
+    y <- time_ref[ord]
+    n <- length(x)
+    slope <- (y[n] - y[1]) / (x[n] - x[1])
+    d <- as.numeric(d)
+    out <- approx(x = x, y = y, xout = d, rule = 1, ties = mean)$y
+    out[d < x[1]] <- y[1] + (d[d < x[1]] - x[1]) * slope
+    out[d > x[n]] <- y[n] + (d[d > x[n]] - x[n]) * slope
+    out
+}
+
+# The sections are reported in simulation time, so flows.csv needs the time column.
+if (!"time" %in% names(flows))
+    stop("flows.csv has no 'time' column (simulation time in years), which is ",
+         "needed to place the sections and to report them in simulation time.")
+
+break_times <- NULL  # section borders in years, set below
+if (opt$breakpoints == "") {
+    tol <- 1e-8
+    if (is.na(opt$process_length) || opt$process_length <= 0)
+        stop("--process_length (a positive number of years) is required when ",
+             "no breakpoints are given in the config file.")
+    if (is.na(opt$end)) opt$end <- opt$process_length
+    if (opt$start < -tol || opt$start >= opt$end ||
+        opt$end > opt$process_length + tol)
+        stop("Need 0 <= start < end <= process_length, but got start = ",
+             opt$start, ", end = ", opt$end, ", process_length = ",
+             opt$process_length, ".")
+    if (opt$num_segments < 1 || opt$num_segments != round(opt$num_segments))
+        stop("num_segments must be a positive whole number.")
+
+    t_min <- min(flows$time, na.rm = TRUE)
+    t_max <- max(flows$time, na.rm = TRUE)
+    if (t_max > opt$process_length + tol)
+        warning("process_length (", opt$process_length, ") is smaller than the ",
+                "last time in flows.csv (", t_max, ").")
+    if (opt$end <= t_min || opt$start >= t_max)
+        stop("The window [", opt$start, ", ", opt$end, "] lies outside the ",
+             "measured period [", signif(t_min, 6), ", ", signif(t_max, 6), "].")
+    if (opt$start < t_min || opt$end > t_max)
+        message("Note: the window [", opt$start, ", ", opt$end, "] extends beyond ",
+                "the measured period [", signif(t_min, 6), ", ", signif(t_max, 6),
+                "]; times outside it are mapped to the first / last date in the data.")
+
+    break_times <- seq(opt$start, opt$end, length.out = opt$num_segments + 1)
+    break_dates <- time_to_date(break_times, flows$time, flows$date)
+    if (anyDuplicated(break_dates) > 0)
+        stop("Some of the ", opt$num_segments, " sections would contain no days ",
+             "(they are shorter than one day or lie outside the measured period). ",
+             "Use fewer segments or a longer window.")
+    breakpoints <- paste(as.character(break_dates), collapse = ",")
+    message("Window ", opt$start, " to ", opt$end, " years = ",
+            break_dates[1], " to ", break_dates[length(break_dates)],
+            ", cut into ", opt$num_segments, " section(s)")
+} else {
     breakpoints <- opt$breakpoints
+    if (!is.na(opt$process_length) || !is.na(opt$end) || opt$start != 0)
+        message("Breakpoints are given in the config file; ",
+                "--start/--end/--process_length are not used for the sections.")
+    break_times <- date_to_time(as.Date(strsplit(breakpoints, ",")[[1]]),
+                                flows$time, flows$date)
 }
 
 
@@ -145,7 +247,7 @@ if(opt$breakpoints == ""){
 # Written before the model is fitted, so the file exists even if the fit fails.
 # Note: the file sits in data_dir (not tree_dir), so it is overwritten when
 # another tree_id is analysed with the same data_dir.
-write_parameters <- function(file, opt, config_file, breakpoints) {
+write_parameters <- function(file, opt, config_file, breakpoints, break_times) {
     fmt <- function(x) format(x, scientific = FALSE, trim = TRUE)
     lines <- c(
         "EpiSewer run parameters",
@@ -157,7 +259,9 @@ write_parameters <- function(file, opt, config_file, breakpoints) {
         paste0("data_dir = ", opt$data_dir),
         paste0("tree_dir = ", tree_dir),
         paste0("tree_id = ", fmt(opt$tree_id)),
-        paste0("sequencing_delay = ", fmt(opt$sequencing_delay)),
+        paste0("process_length = ", fmt(opt$process_length)),
+        paste0("start = ", fmt(opt$start)),
+        paste0("end = ", fmt(opt$end)),
         "",
         "[Config parameters]",
         paste0("shed_mean = ", fmt(opt$shed_mean)),
@@ -178,6 +282,8 @@ write_parameters <- function(file, opt, config_file, breakpoints) {
         "",
         "[Derived parameters]",
         paste0("breakpoints (used) = ", breakpoints),
+        paste0("breakpoint times in years (used) = ",
+               paste(vapply(signif(break_times, 6), fmt, ""), collapse = ",")),
         paste0("generation_dist: discrete shifted gamma, mean = ", fmt(opt$gen_mean),
                ", sd = ", fmt(opt$gen_sd)),
         paste0("shedding_dist: discrete gamma, shape = ",
@@ -196,10 +302,13 @@ write_parameters <- function(file, opt, config_file, breakpoints) {
 }
  
 params_file <- file.path(opt$data_dir, "parameters_episewer.txt")
-write_parameters(params_file, opt, args[1], breakpoints)
+write_parameters(params_file, opt, args[1], breakpoints, break_times)
 message("Parameters written to ", params_file)
 
-ww_data <- sewer_data(measurements = measurements, flows = flows)
+# EpiSewer only needs the date and value columns, so the `time` column (used
+# above to place the sections) is dropped before the data are passed on.
+drop_time <- function(dt) dt[, setdiff(names(dt), "time"), with = FALSE]
+ww_data <- sewer_data(measurements = drop_time(measurements), flows = drop_time(flows))
 
 # ---- assumptions (gamma shape = (mean/sd)^2, scale = sd^2/mean) ----------
 ww_assumptions <- sewer_assumptions(
@@ -236,7 +345,7 @@ ggsave(file.path(tree_dir, "episewer_R_estimate.png"), plot_R(ww_result, seeding
 ggsave(file.path(tree_dir, "episewer_growth_rate.png"), plot_growth_rate(ww_result, seeding=TRUE),
         width = 8, height = 4, dpi = 150)
 ggsave(file.path(tree_dir, "episewer_concentration_fit.png"),
-        plot_concentration(ww_result, measurements = measurements),
+        plot_concentration(ww_result, measurements = drop_time(measurements)),
         width = 8, height = 4, dpi = 150)
 
 # Daily summary tables (mean/median/quantiles per date) as provided by
@@ -255,7 +364,10 @@ fwrite(ww_result$summary$growth_rate,
 # clear message if the expected columns are not found, so you can adapt the
 # column names below (search for "ADAPT HERE") instead of getting silently
 # wrong results.
-summarise_sections <- function(samples, variable_name, breakpoints,
+# breakpoints: dates that define the sections (used to select the draws).
+# breakpoint_times: the same borders in simulation time (years); these are what
+# is reported as start/end in the output.
+summarise_sections <- function(samples, variable_name, breakpoints, breakpoint_times,
                                 section_labels = NULL, only_estimate = TRUE,
                                 add_whole_period = TRUE) {
     if (!variable_name %in% names(samples))
@@ -276,10 +388,14 @@ summarise_sections <- function(samples, variable_name, breakpoints,
     # from the first breakpoint to the last breakpoint
     starts <- bp[-length(bp)]
     ends   <- bp[-1]
+    starts_t <- breakpoint_times[-length(breakpoint_times)]
+    ends_t   <- breakpoint_times[-1]
     labels <- section_labels
     if (add_whole_period) {
         starts <- c(starts, bp[1])
         ends   <- c(ends,   bp[length(bp)])
+        starts_t <- c(starts_t, breakpoint_times[1])
+        ends_t   <- c(ends_t,   breakpoint_times[length(breakpoint_times)])
         labels <- c(labels, "whole_period")
     }
     n_intervals <- length(labels)
@@ -298,13 +414,13 @@ summarise_sections <- function(samples, variable_name, breakpoints,
         # one value per posterior draw: mean over the days in this interval
         per_draw <- sec[, .(value = mean(value)), by = .draw]
         per_draw[, `:=`(section = labels[i], variable = variable_name,
-                        start_date = starts[i], end_date = ends[i])]
+                        start = starts_t[i], end = ends_t[i])]
         draws_list[[i]] <- per_draw
         
         q <- quantile(per_draw$value, c(0.025, 0.25, 0.5, 0.75, 0.975), na.rm = TRUE)
         summary_list[[i]] <- data.table(
             section = labels[i], variable = variable_name,
-            start_date = starts[i], end_date = ends[i],
+            start = starts_t[i], end = ends_t[i],
             mean = mean(per_draw$value), sd = sd(per_draw$value),
             q2.5 = q[1], q25 = q[2], median = q[3], q75 = q[4], q97.5 = q[5],
             n_draws = nrow(per_draw)
@@ -321,7 +437,7 @@ if (length(breakpoints) < 2)
 samples <- ww_result$summary$samples
 
 results <- lapply(c("R", "growth_rate"), function(v)
-    summarise_sections(samples, v, breakpoints, section_labels = NULL))
+    summarise_sections(samples, v, breakpoints, break_times, section_labels = NULL))
 names(results) <- c("R", "growth_rate")
 
 all_summary <- rbindlist(lapply(results, `[[`, "summary"), fill = TRUE)

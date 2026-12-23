@@ -11,13 +11,15 @@ data_dir = config.get("data_dir", "data")
 base_configs_dir = config.get("base_configs_dir", "configs")
 remaster_output_name = config.get("remaster_output_name", "sim")
 sequence_mutation_root_sequence_file = config.get("sequence_mutation_root_sequence_file", "template.fasta")
+start = config.get("start", 0)
+end = config.get("end", 0)
 
 seed = config.get("seed", 42)
 n_sims = config.get("n_sims", 1)
 simulation_length = config.get("simulation_length", 1.0)
 sequencing_delay = config.get("sequencing_delay", 0)
 tree_distance_prefix = config.get("tree_distance_prefix", "out")
-process_length = simulation_length + sequencing_delay / 365.25
+process_length = simulation_length + sequencing_delay / 365
 
 # Loading the parameter for the start date of the simulated epidemic
 with open(f"{base_configs_dir}/config_sequence_mutation.toml", "rb") as f:
@@ -31,26 +33,16 @@ num_sections = 10
 # Loading other necessary parameters from the remaster config file
 with open(f"{base_configs_dir}/config_remaster_xml.toml", "rb") as f:
     config_remaster = tomllib.load(f)
-real_sampling_proportion = config_remaster["sampling_rate"][0] / (config_remaster["sampling_rate"][0] + config_remaster["death_rate"][0])
-real_Re = np.array(config_remaster["birth_rate"]) / (np.array(config_remaster["death_rate"]) + np.array(config_remaster["sampling_rate"]))
+
+# TODO: this is not correct, as it only works if the smapling proportion is constant over the whole period. Need adjustment later. Maybe also change to the plotting scripts
+real_sampling_proportion = config_remaster["sampling_rate"][1] / (config_remaster["sampling_rate"][1] + config_remaster["death_rate"][1])
+# real_Re = np.array(config_remaster["birth_rate"]) / (np.array(config_remaster["death_rate"]) + np.array(config_remaster["sampling_rate"]))
 #real_Re = np.flip(real_Re) # The values have to be in reverse order as beast looks at time the opposite way, going back towards the origin
 # real_change_times = list(map(str, [simulation_length - x for x in config_remaster["change_times_birth"]])) # As beast looks at the time backwards we need to calculate how much time ago did a change happen
-real_change_times = [simulation_length - x for x in config_remaster["change_times_birth"]] # As beast looks at the time backwards we need to calculate how much time ago did a change happen
+# real_change_times = [simulation_length - x for x in config_remaster["change_times_birth"]] # As beast looks at the time backwards we need to calculate how much time ago did a change happen
 #real_change_times = real_change_times[::-1] # The same way as with Re, we need to reverse the order
 
 times = np.linspace(0, simulation_length, num_sections+1)[1:]
-
-def averaged_R(times, R_values, change_times, t0=0.0, decimals=3):
-    seg_edges = np.array([t0] + list(change_times) + [np.inf])
-    seg_start, seg_end = seg_edges[:-1], seg_edges[1:]
-    R = np.asarray(R_values)
-
-    interval_edges = np.concatenate(([t0], times))
-    result = []
-    for a, b in zip(interval_edges[:-1], interval_edges[1:]):
-        overlap = np.clip(np.minimum(b, seg_end) - np.maximum(a, seg_start), 0, None)
-        result.append(round(float(np.dot(overlap, R) / (b - a)), decimals))
-    return result
 
 RENV_DIR = os.path.abspath(os.path.join(workflow.basedir, ".."))
 
@@ -173,8 +165,7 @@ rule run_remaster:
         beast -overwrite -seed {params.seed} {params.xml}
         cd -
         """
-
-rule compute_rt_test:
+rule compute_rt:
     input:
         script = "compute_rt_test.py",
         traj = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.traj",
@@ -184,11 +175,11 @@ rule compute_rt_test:
         infected_traj = f"{data_dir}/results/rt_plots/tree_{{tree_id}}/stats/infected_I.csv"
         # true_rt_plot = f"{data_dir}/results/rt_plots/tree_{{tree_id}}/true_rt_plot.png"
     params:
-        simulation_length = simulation_length,
+        start = start,
+        end = end,
         variable = "R",
         n_sections = num_sections,
         sd = 0.1, #0.05,
-        start_date = start_date,
         plot_dir = f"{data_dir}/results/rt_plots/tree_{{tree_id}}",
         sequencing_delay = sequencing_delay
     group: "non_ww_priors_and_ww_corr"
@@ -197,25 +188,13 @@ rule compute_rt_test:
         runtime = 60,
         mem_mb_per_cpu = lambda wildcards, attempt: 2000 + 4000 * (attempt-1)
     shell:
-        # uv run {input.script} {input.traj} \
-        #     --config {input.config} \
-        #     --sample {wildcards.tree_id} \
-        #     --sampling-stop {params.simulation_length} \
-        #     --period-end {params.simulation_length} \
-        #     --n-sections {params.n_sections} \
-        #     --start-date {params.start_date} \
-        #     --sd {params.sd} \
-        #     -o {output.sections} \
-        #     --plot {output.true_rt_plot} \
-        #     --plot-priors
         """
         uv run {input.script} {input.traj} \
             --config {input.config} \
             --sample {wildcards.tree_id} \
-            --sampling-stop {params.simulation_length} \
-            --period-end {params.simulation_length} \
+            --period-start {params.start} \
+            --period-end {params.end} \
             --n-sections {params.n_sections} \
-            --start-date {params.start_date} \
             --sequencing-delay {params.sequencing_delay} \
             --sd {params.sd} \
             -o {output.sections} \
@@ -228,7 +207,8 @@ rule compute_rt_test:
 #         traj = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.traj",
 #         config = f"{base_configs_dir}/config_remaster_xml.toml"
 #     output:
-#         sections = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_true_values_sections.csv"
+#         sections = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_true_values_sections.csv",
+#         infected_traj = f"{data_dir}/results/rt_plots/tree_{{tree_id}}/stats/infected_I.csv"
 #         # true_rt_plot = f"{data_dir}/results/rt_plots/tree_{{tree_id}}/true_rt_plot.png"
 #     params:
 #         simulation_length = simulation_length,
@@ -236,23 +216,14 @@ rule compute_rt_test:
 #         n_sections = num_sections,
 #         sd = 0.1, #0.05,
 #         start_date = start_date,
-#         plot_dir = f"{data_dir}/results/rt_plots/tree_{{tree_id}}"
+#         plot_dir = f"{data_dir}/results/rt_plots/tree_{{tree_id}}",
+#         sequencing_delay = sequencing_delay
+#     group: "non_ww_priors_and_ww_corr"
 #     threads: 1
 #     resources:
 #         runtime = 60,
 #         mem_mb_per_cpu = lambda wildcards, attempt: 2000 + 4000 * (attempt-1)
 #     shell:
-#         # uv run {input.script} {input.traj} \
-#         #     --config {input.config} \
-#         #     --sample {wildcards.tree_id} \
-#         #     --sampling-stop {params.simulation_length} \
-#         #     --period-end {params.simulation_length} \
-#         #     --n-sections {params.n_sections} \
-#         #     --start-date {params.start_date} \
-#         #     --sd {params.sd} \
-#         #     -o {output.sections} \
-#         #     --plot {output.true_rt_plot} \
-#         #     --plot-priors
 #         """
 #         uv run {input.script} {input.traj} \
 #             --config {input.config} \
@@ -261,6 +232,7 @@ rule compute_rt_test:
 #             --period-end {params.simulation_length} \
 #             --n-sections {params.n_sections} \
 #             --start-date {params.start_date} \
+#             --sequencing-delay {params.sequencing_delay} \
 #             --sd {params.sd} \
 #             -o {output.sections} \
 #             --plot-dir {params.plot_dir}
@@ -275,15 +247,13 @@ rule make_base_csvs:
         # true_values_summary = f"{data_dir}/wastewater/tree_{{tree_id}}/true_values_summary.csv",
         base_summary = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_base_sections.csv"
     params:
-        start_date = start_date,
-        sim_length = simulation_length,
+        start = start,
+        end = end,
         num_sections = num_sections,
         variable = "R",
 
-        means_true_values = " ".join(list(map(str, averaged_R(times, real_Re, real_change_times)))),
-        sds_true_values = " ".join(["0.05" for _ in range(num_sections)]),
-        means_base = " ".join(["1" for _ in range(num_sections)]),
-        sds_base = " ".join(["1" for _ in range(num_sections)])
+        means = " ".join(["1" for _ in range(num_sections)]),
+        sds = " ".join(["1" for _ in range(num_sections)])
     group: "non_ww_priors_and_ww_corr"
     threads: 1
     resources:
@@ -300,11 +270,11 @@ rule make_base_csvs:
         #     --output {output.true_values_summary}
         """
         uv run {input.script} \
-            --start-date {params.start_date} \
-            --simulation-length {params.sim_length} \
+            --start {params.start} \
+            --end {params.end} \
             --num-sections {params.num_sections} \
-            --means {params.means_base} \
-            --sds {params.sds_base} \
+            --means {params.means} \
+            --sds {params.sds} \
             --variable {params.variable} \
             --output {output.base_summary}
         """
@@ -352,7 +322,8 @@ rule mutate_sequences:
         tree_with_dates = f"{data_dir}/simulated_sequences/tree_{{tree_id}}/tree_with_dates.nwk"
     params:
         output_dir = f"{data_dir}/simulated_sequences",
-        process_length = process_length
+        process_length = process_length,
+        sequencing_delay = sequencing_delay
     threads: 1
     resources:
         runtime = lambda wildcards, attempt: 60 * attempt,
@@ -363,10 +334,11 @@ rule mutate_sequences:
             -c {input.config} \
             --output-dir {params.output_dir} \
             --tree-file {input.tree_file} \
-            --traj-file {input.traj_file} \
+            --trajectory-file {input.traj_file} \
             --tree-id {wildcards.tree_id} \
             --root-sequence-file {input.root_sequence_file} \
-            --process-length {params.process_length}
+            --process-length {params.process_length} \
+            --sequencing-delay {params.sequencing_delay}
         """
     
 # Simulate wastewater data from the full remaster trees
@@ -382,8 +354,7 @@ rule simulate_wastewater_data:
         full_data = f"{data_dir}/wastewater/tree_{{tree_id}}/full_data.csv"
     params:
         output_dir = f"{data_dir}/wastewater",
-        sequencing_delay = sequencing_delay,
-        n_days = int(simulation_length * 365.25)
+        n_days = int(simulation_length * 365) + sequencing_delay
     group: "wastewater"
     threads: 1
     resources:
@@ -396,7 +367,6 @@ rule simulate_wastewater_data:
             --output-dir {params.output_dir} \
             --trajectory {input.traj_file} \
             --tree-id {wildcards.tree_id} \
-            --sequencing-delay {params.sequencing_delay} \
             --n-days {params.n_days}
         """
 
@@ -411,7 +381,9 @@ rule run_episewer:
     params:
         renv = RENV_DIR,
         data_dir = f"{data_dir}/wastewater",
-        sequencing_delay = sequencing_delay
+        process_length = process_length,
+        start = start,
+        end = end
     group: "wastewater"
     threads: 4
     resources:
@@ -422,7 +394,9 @@ rule run_episewer:
         RENV_PROJECT="{params.renv}" Rscript {input.script} {input.config} \
             --data-dir {params.data_dir} \
             --tree-id {wildcards.tree_id} \
-            --sequencing-delay {params.sequencing_delay}
+            --process-length {params.process_length} \
+            --start {params.start} \
+            --end {params.end}
         """
 
 rule wastewater_correlation:
@@ -454,7 +428,8 @@ rule plot_priors:
     params:
         variable = "R",
         labels = "true_values sections",
-        title = "Prior comparison"
+        title = "Prior comparison",
+        process_length = process_length
     group: "non_ww_priors_and_ww_corr"
     threads: 1
     resources:
@@ -467,12 +442,13 @@ rule plot_priors:
             --variable {params.variable} \
             --labels {params.labels} \
             --title "{params.title}" \
+            --process-length {params.process_length} \
             -o {output.plot}
         """
 
 rule make_beast_configs:
     input:
-        script = "make_beast_config_test.py",
+        script = "make_beast_config.py",
         config = f"{base_configs_dir}/config_beast_xml_template.toml",
         summaries_episewer = f"{data_dir}/wastewater/tree_{{tree_id}}/episewer_summary.csv",
         #summaries_true_values = f"{data_dir}/wastewater/tree_{{tree_id}}/true_values_summary.csv",
@@ -491,7 +467,6 @@ rule make_beast_configs:
         name_whole_period = "config_beast_xml_whole_period.toml",
         name_true_values = "config_beast_xml_true_values.toml",
 
-        simulation_length = simulation_length,
         variable = "R",
         delta = 73
     group: "non_ww_priors_and_ww_corr"
@@ -509,7 +484,6 @@ rule make_beast_configs:
             --sections sections \
             --become-uninfectious-rate {params.delta} \
             --config {input.config} \
-            --simulation-length {params.simulation_length} \
             --reverse-sections
 
         uv run {input.script} \
@@ -520,7 +494,6 @@ rule make_beast_configs:
             --sections sections \
             --become-uninfectious-rate {params.delta} \
             --config {input.config} \
-            --simulation-length {params.simulation_length} \
             --reverse-sections
 
         uv run {input.script} \
@@ -531,7 +504,6 @@ rule make_beast_configs:
             --sections whole_period \
             --become-uninfectious-rate {params.delta} \
             --config {input.config} \
-            --simulation-length {params.simulation_length} \
             --reverse-sections
 
         uv run {input.script} \
@@ -542,7 +514,6 @@ rule make_beast_configs:
             --sections sections \
             --become-uninfectious-rate {params.delta} \
             --config {input.config} \
-            --simulation-length {params.simulation_length} \
             --reverse-sections
         """
 
@@ -665,7 +636,6 @@ rule run_beast:
         if [ "{resources.used_seed}" != "{wildcards.beast_seed}" ]; then
             mv {params.used_prefix}-sequences.trees             {output.trees}
             mv {params.used_prefix}.log                         {output.logs}
-            mv {params.used_prefix}.xml.state                   {output.state}
         fi
         echo {resources.used_seed} > {output.logs}.seed
         """
@@ -758,8 +728,8 @@ rule plot_tree_distances:
         prefix = tree_distance_prefix 
     threads: 1
     resources:
-        runtime = 10,
-        mem_mb_per_cpu = 1000
+        runtime = lambda wildcards, attempt: 10 * attempt,
+        mem_mb_per_cpu = lambda wildcards, attempt: 1000 + 5000 * (attempt-1)
     shell:
         """
         uv run plot_tree_distances.py \
@@ -779,8 +749,8 @@ rule analyse_beast_logs:
         burnin = 0
     threads: 1
     resources:
-        runtime = 10,
-        mem_mb_per_cpu = 1000
+        runtime = lambda wildcards, attempt: 10 * attempt,
+        mem_mb_per_cpu = lambda wildcards, attempt: 2000 + 5000 * (attempt-1)
     shell:
         """
         uv run analyse_beast_logs.py {params.input_dir} \
@@ -808,8 +778,8 @@ rule compare_beast_logs:
         min_ess = 200
     threads: 1
     resources:
-        runtime = 10,
-        mem_mb_per_cpu = 1000
+        runtime = lambda wildcards, attempt: 10 * attempt,
+        mem_mb_per_cpu = lambda wildcards, attempt: 2000 + 5000 * (attempt-1)
     shell:
         """
         uv run compare_beast_logs.py {params.input_dir} \

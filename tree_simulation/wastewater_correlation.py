@@ -2,64 +2,66 @@
 """Compare a simulated infected trajectory with simulated wastewater measurements.
 
 Plots the infected population size as a line and the daily wastewater concentrations
-as x markers, and prints the correlation between the two.
+as x markers against time (in years since the start of the simulation), and prints the
+correlation between the two.
 
 Usage:
     python plot_infected_vs_wastewater.py [infected_I.csv] [measurements.csv] [-o out.png] [--show]
-                                          [--sequencing-delay DAYS]
 
 Input formats
-    infected_I.csv     columns: date, size           (one row per event, irregular timestamps)
-    measurements.csv   columns: date, concentration  (one row per day)
+    infected_I.csv     columns: time, size           (one row per event, irregular times)
+    measurements.csv   columns: time, concentration  (one row per day)
+    `time` is the time since the start of the simulation in years (1.0 = one simulated year).
 
 How the correlation is computed
     The infected file is event-level, so it is turned into a step function (the count stays
-    constant until the next event). It is read off at each measurement timestamp, which gives
-    one (infected, concentration) pair per measurement day. Only days covered by both files
-    are used.
-
-Sequencing delay
-    --sequencing-delay D (days, default 14): the dates in the measurements file are D days
-    earlier than the days the concentrations actually describe, i.e. the concentration
-    listed for day x reflects the infected population on day x + D. Each measurement is
-    therefore moved forward by D days (it is plotted on, and correlated with, the day it
-    describes). With D = 14 the first measurement (2001-12-18) lands on 2002-01-01.
-    Use 0 for no shift. A negative value shifts the other way (a negative number needs the
-    form --sequencing-delay=-14).
+    constant until the next event). It is read off at each measurement time, which gives
+    one (infected, concentration) pair per measurement. Only measurements that fall inside
+    the infected series are used. Times are used exactly as they appear in the files.
 """
 import argparse
 
-import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.ticker import FuncFormatter
 import pandas as pd
 from scipy import stats
 
+TIME_TOL = 1e-9  # years (~30 ms): keeps float rounding from dropping a measurement that
+                 # falls exactly on an infected event time
+
 BLUE, ORANGE = "#257de0", "#f47230"
 INK, INK_MUTED, GRID = "#191919", "#666666", "#e6e6e6"
 
 
+def read_series(path, value_col):
+    df = pd.read_csv(path)
+    if "time" not in df.columns or value_col not in df.columns:
+        raise SystemExit(f"{path}: expected columns 'time' and '{value_col}', found {list(df.columns)}")
+    s = df.set_index("time")[value_col]
+    return s[~s.index.duplicated(keep="last")].sort_index()
+
+
 def load(infected_path, measurements_path):
-    inf = pd.read_csv(infected_path, parse_dates=["date"]).set_index("date")["size"]
-    inf = inf[~inf.index.duplicated(keep="last")].sort_index()
-    meas = pd.read_csv(measurements_path, parse_dates=["date"]).set_index("date")["concentration"]
+    inf = read_series(infected_path, "size")
+    meas = read_series(measurements_path, "concentration")
 
     # The supplied infected file ends with a row that drops from ~25,600 to 0 in one step,
     # while every other step is +/-1. That looks like an end-of-run artefact, so drop it.
     if len(inf) > 1 and inf.iloc[-1] == 0 and inf.iloc[-2] > 1:
-        print(f"Note: dropped final infected row ({inf.index[-1]}): {inf.iloc[-2]:.0f} -> 0 in one step")
+        print(f"Note: dropped final infected row (t = {inf.index[-1]:.4f}): {inf.iloc[-2]:.0f} -> 0 in one step")
         inf = inf.iloc[:-1]
     return inf, meas
 
 
 def infected_at(inf, times):
-    """Infected count at each timestamp = value of the last event at or before it."""
-    return inf.reindex(inf.index.union(times)).ffill().reindex(times)
+    """Infected count at each time = value of the last event at or before it (NaN before the first)."""
+    pos = np.searchsorted(inf.index.values, np.asarray(times) + TIME_TOL, side="right") - 1
+    return np.where(pos >= 0, inf.values[np.clip(pos, 0, None)], np.nan)
 
 
 def correlations(inf, meas):
-    pairs = pd.DataFrame({"infected": infected_at(inf, meas.index), "conc": meas}).dropna()
+    pairs = pd.DataFrame({"infected": infected_at(inf, meas.index.values), "conc": meas.values}).dropna()
     positive = pairs[(pairs.infected > 0) & (pairs.conc > 0)]
     return {
         "n": len(pairs),
@@ -80,15 +82,14 @@ def nice_top(vmax):
     return step * N_STEPS, step
 
 
-def plot(inf, meas, corr, out_path, delay=0, show=False):
-    shift_note = f", dates shifted {delay:+d} d" if delay else ""
+def plot(inf, meas, corr, out_path, show=False):
     fig, axes = plt.subplots(2, 1, figsize=(11, 8.5), sharex=True, dpi=150)
     # Plain figure text (not suptitle) so tight_layout does not reserve extra space for it.
     fig.text(0.07, 0.968, "Simulated wastewater concentration vs. infected population",
              ha="left", fontsize=14, color=INK)
     fig.text(0.07, 0.938,
              f"Pearson r = {corr['pearson']:.3f}   |   Pearson r on log10 values = {corr['pearson_log']:.3f}   |   "
-             f"Spearman ρ = {corr['spearman']:.3f}   |   n = {corr['n']} days with both",
+             f"Spearman ρ = {corr['spearman']:.3f}   |   n = {corr['n']} measurements with both",
              ha="left", fontsize=10, color=INK_MUTED)
 
     twins = []
@@ -98,7 +99,7 @@ def plot(inf, meas, corr, out_path, delay=0, show=False):
         ax.step(inf.index, inf.values, where="post", color=BLUE, lw=1.2,
                 label="Infected individuals (event-level, left axis)")
         ax2.plot(meas.index, meas.values, linestyle="none", marker="x", ms=6, mew=1.3, color=ORANGE,
-                 label=f"Wastewater concentration (daily{shift_note}, right axis)")
+                 label="Wastewater concentration (daily, right axis)")
 
         if scale == "log":
             # Same decades on both axes, so slopes and the offset between the series stay readable.
@@ -134,8 +135,7 @@ def plot(inf, meas, corr, out_path, delay=0, show=False):
     h1, l1 = axes[0].get_legend_handles_labels()
     h2, l2 = twins[0].get_legend_handles_labels()
     twins[0].legend(h1 + h2, l1 + l2, loc="upper left", frameon=False, fontsize=9, labelcolor=INK)
-    axes[1].xaxis.set_major_locator(mdates.MonthLocator())
-    axes[1].xaxis.set_major_formatter(mdates.DateFormatter("%b %Y"))
+    axes[1].set_xlabel("Time since start of simulation (years)", color=INK_MUTED, fontsize=9)
     fig.tight_layout(rect=(0.02, 0, 1, 0.92))
     fig.savefig(out_path, facecolor="white")
     print(f"Saved {out_path}")
@@ -148,26 +148,18 @@ def main():
     p.add_argument("infected", nargs="?", default="infected_I.csv")
     p.add_argument("measurements", nargs="?", default="measurements.csv")
     p.add_argument("-o", "--out", default="infected_vs_wastewater.png")
-    p.add_argument("--sequencing-delay", type=int, default=0, metavar="DAYS",
-                   help="dates in the measurements file are DAYS days earlier than the days they "
-                        "describe (concentration listed for day x reflects the infected population "
-                        "on day x + DAYS), so measurements are moved forward by DAYS days (default: 14)")
     p.add_argument("--show", action="store_true", help="also open an interactive window")
     args = p.parse_args()
 
     inf, meas = load(args.infected, args.measurements)
-    print(f"Measurements: {meas.index.min().date()} -> {meas.index.max().date()}  ({len(meas)} days, as in file)")
-    meas = meas.copy()
-    meas.index = meas.index + pd.Timedelta(days=args.sequencing_delay)
     corr = correlations(inf, meas)
-    print(f"Sequencing delay: {args.sequencing_delay} days -> measurements now cover "
-          f"{meas.index.min().date()} -> {meas.index.max().date()}")
-    print(f"Infected:     {inf.index.min()} -> {inf.index.max()}  ({len(inf)} events)")
-    print(f"Days with both: {corr['n']}")
+    print(f"Infected:     t = {inf.index.min():.4f} -> {inf.index.max():.4f} years  ({len(inf)} events)")
+    print(f"Measurements: t = {meas.index.min():.4f} -> {meas.index.max():.4f} years  ({len(meas)} measurements)")
+    print(f"Measurements with both: {corr['n']}")
     print(f"Pearson r (raw):          {corr['pearson']:.4f}")
     print(f"Pearson r (log10 values): {corr['pearson_log']:.4f}")
     print(f"Spearman rho:             {corr['spearman']:.4f}")
-    plot(inf, meas, corr, args.out, args.sequencing_delay, args.show)
+    plot(inf, meas, corr, args.out, args.show)
 
 
 if __name__ == "__main__":
