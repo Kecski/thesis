@@ -636,7 +636,6 @@ rule run_beast:
         if [ "{resources.used_seed}" != "{wildcards.beast_seed}" ]; then
             mv {params.used_prefix}-sequences.trees             {output.trees}
             mv {params.used_prefix}.log                         {output.logs}
-            mv {params.used_prefix}.xml.state                   {output.state}
         fi
         echo {resources.used_seed} > {output.logs}.seed
         """
@@ -729,8 +728,8 @@ rule plot_tree_distances:
         prefix = tree_distance_prefix 
     threads: 1
     resources:
-        runtime = 10,
-        mem_mb_per_cpu = 1000
+        runtime = lambda wildcards, attempt: 10 * attempt,
+        mem_mb_per_cpu = lambda wildcards, attempt: 1000 + 5000 * (attempt-1)
     shell:
         """
         uv run plot_tree_distances.py \
@@ -750,8 +749,8 @@ rule analyse_beast_logs:
         burnin = 0
     threads: 1
     resources:
-        runtime = 10,
-        mem_mb_per_cpu = 1000
+        runtime = lambda wildcards, attempt: 10 * attempt,
+        mem_mb_per_cpu = lambda wildcards, attempt: 2000 + 5000 * (attempt-1)
     shell:
         """
         uv run analyse_beast_logs.py {params.input_dir} \
@@ -779,8 +778,8 @@ rule compare_beast_logs:
         min_ess = 200
     threads: 1
     resources:
-        runtime = 10,
-        mem_mb_per_cpu = 1000
+        runtime = lambda wildcards, attempt: 10 * attempt,
+        mem_mb_per_cpu = lambda wildcards, attempt: 2000 + 5000 * (attempt-1)
     shell:
         """
         uv run compare_beast_logs.py {params.input_dir} \
