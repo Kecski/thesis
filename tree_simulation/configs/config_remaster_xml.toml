@@ -3,14 +3,18 @@ type = "birth_death"
 population_size = 10_000 # Only used for SIR model
 
 # Biological & Rate Parameters
+# Sampling is no longer done inside ReMASTER: sample_weekly_tips.py draws a few tips per week
+# from the full tree afterwards, so the sampling rate is 0 and the death rate carries the whole
+# removal rate (it used to be split as death 71.175 + sampling 1.825 inside the sampling window,
+# which is the same 73 per year).
 birth_rate = [76.65] #[75]#[42, 27]
-death_rate = [73, 71.175, 73] #[29.63]
-sampling_rate = [0, 1.825, 0] #[0.79] # Target sampling proportion: 0.025
+death_rate = [73]
+sampling_rate = [0]
 
 # Optional rate change times (leave empty or omit if not used)
 change_times_birth = []# [0.2, 0.4]
-change_times_death = [0.2, 0.7]
-change_times_sampling = [0.2, 0.7]
+change_times_death = []
+change_times_sampling = []
 
 # Simulation Settings
 # max_time = 0.5
@@ -24,8 +28,13 @@ traj_type = "StochasticTrajectory"
 # output_name = "sim"
 
 # Optional Constraints & Execution
-min_tips = 1
-max_tips = 200
+# min_tips / max_tips constrain 'size_population'. With the weekly tip sampling the number of
+# tips of the sampled tree is set by tips_per_week, so the condition is put on the full tree
+# ("removed", every individual ever removed) instead of on ReMASTER's 'sampled' counter, which
+# stays 0.
+size_population = "removed"
+min_tips = 100
+# max_tips = 200
 # max_pop = 1000
 seed = 42
-# beast_cmd = "beast" 
+# beast_cmd = "beast"

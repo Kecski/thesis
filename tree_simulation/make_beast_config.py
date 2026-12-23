@@ -161,6 +161,71 @@ def split_section(text, header):
     return text[:m.start()], text[m.start():end], text[end:]
 
 
+def read_sampling_sections(path):
+    """Section rows of a sampling-proportion csv, sorted by start (simulation time)."""
+    with open(path, newline="") as f:
+        reader = csv.DictReader(f)
+        missing = {"section", "start", "end", "mean"} - set(reader.fieldnames or [])
+        if missing:
+            sys.exit(f"{path} is missing column(s): {', '.join(sorted(missing))}")
+        rows = [r for r in reader if r["section"] != "whole_period"]
+    if not rows:
+        sys.exit(f"No section rows in {path}.")
+    for r in rows:
+        for col in ("start", "end", "mean"):
+            try:
+                r[col] = float(r[col])
+            except (TypeError, ValueError):
+                sys.exit(f"Section '{r['section']}' in {path}: '{col}' is not a number "
+                         f"({r[col]!r}).")
+        if not 0 <= r["mean"] <= 1:
+            sys.exit(f"Section '{r['section']}' in {path}: a sampling proportion must lie "
+                     f"in [0, 1] (got {r['mean']}).")
+    rows.sort(key=lambda r: r["start"])
+    return rows
+
+
+def sampling_table(secs, estimate, zero_before_window, reverse, sigma):
+    """The text of the [sampling] table: one sampling proportion per section.
+
+    The csv is in simulation time, the config in ages (years back from the end of the last
+    section), so with --reverse-sections index 0 is the most recent section, exactly like
+    [re_prior]. With zero_before_window a last, oldest interval of 0 is added for the time
+    before the sampling window, where nothing could be sampled.
+    """
+    values = [r["mean"] for r in secs]
+    present = secs[-1]["end"]
+    if reverse:
+        values = values[::-1]
+        times = sorted(present - r["start"] for r in secs[1:])   # ages of the inner boundaries
+    else:
+        times = [r["start"] for r in secs[1:]]
+    if zero_before_window:
+        if not reverse:
+            sys.exit("--sampling-zero-before-window needs --reverse-sections (the oldest "
+                     "interval is the last one only when index 0 is the most recent).")
+        values = values + [0.0]
+        times = times + [present - secs[0]["start"]]
+    if any(b <= a for a, b in zip(times, times[1:])) or any(t <= 0 for t in times):
+        sys.exit(f"The sampling change times are not positive and increasing: {times}")
+
+    lines = ["[sampling]",
+             "# Sampling proportion skyline, written by make_beast_config.py.",
+             "# One value per interval; index 0 is the most recent interval (ages), as in [re_prior].",
+             f"estimate = {'true' if estimate else 'false'}",
+             f"values = {fmt_values(values)}",
+             f"change_times = {fmt_times(times)}"]
+    if estimate:
+        lines.append(f"sigma = {sigma:g}")
+        lines.append(f"initial = {fmt_values(values)}")
+    return "\n".join(lines) + "\n\n", values, times
+
+
+def fmt_values(values):
+    vals = [f"{v:.8f}".rstrip("0").rstrip(".") or "0" for v in values]
+    return "[" + ", ".join(vals) + "]"
+
+
 def relocate(path, template_dir, new_dir):
     """Re-express a path that was relative to the template's folder so that it is
     relative to the new config's folder."""
@@ -171,7 +236,8 @@ def relocate(path, template_dir, new_dir):
 
 
 def build(template, template_dir, new_dir, tree_id, tag, prior_table, means, sigmas,
-          change_times, set_initial, relocate_paths, become_uninfectious_rate):
+          change_times, set_initial, relocate_paths, become_uninfectious_rate,
+          sampling_block=None):
     # prior table
     before, block, after = split_section(template, prior_table)
     block = replace_key(block, "mean", fmt(means))
@@ -181,6 +247,10 @@ def build(template, template_dir, new_dir, tree_id, tag, prior_table, means, sig
     text = before + block + after
 
     text = replace_key(text, "re_change_times", change_times)
+
+    if sampling_block is not None:
+        before, _, after = split_section(text, "sampling")
+        text = before + sampling_block + after.lstrip("\n")
 
     if become_uninfectious_rate is not None:
         text = replace_key(text, "become_uninfectious_rate",
@@ -246,6 +316,27 @@ def main():
                     help="reverse the order of sections (use if index 0 in the config is "
                          "the MOST RECENT interval). The csv change times are then "
                          "measured back from the end of the last section.")
+    ap.add_argument("--sampling-csv", "--sampling_csv", default=None,
+                    help="csv of per-section sampling proportions (from "
+                         "compute_sampling_proportion.py). If given, the [sampling] table is "
+                         "rewritten as a skyline with one value per section. Without it the "
+                         "template's [sampling] table is left alone.")
+    ap.add_argument("--sampling-mode", "--sampling_mode", choices=["fixed", "estimated"],
+                    default="fixed",
+                    help="'fixed' (default): BEAST uses the computed sampling proportions as "
+                         "they are (estimate = false). 'estimated': they become the means of "
+                         "one LogNormal prior per interval and are still inferred.")
+    ap.add_argument("--sampling-sigma", "--sampling_sigma", type=float, default=0.5,
+                    help="log-scale SD of those priors, only used with "
+                         "--sampling-mode estimated (default: 0.5)")
+    ap.add_argument("--no-sampling-zero-before-window", "--no_sampling_zero_before_window",
+                    action="store_true",
+                    help="do not add the extra oldest interval with sampling proportion 0 for "
+                         "the time before the sampling window. The extra interval is only "
+                         "possible with --sampling-mode fixed and is added by default there, "
+                         "because nothing was sampled before the window and BEAST would "
+                         "otherwise assume the window's sampling proportion all the way back "
+                         "to the origin.")
     ap.add_argument("--keep-paths", action="store_true",
                     help="do not re-express relative paths (template/output/fasta/dates_csv) "
                          "relative to the new config's folder")
@@ -306,6 +397,27 @@ def main():
               f"origin_initial {og.group(1)}; origin_initial must be larger.",
               file=sys.stderr)
 
+    # sampling proportion skyline
+    sampling_block = None
+    if args.sampling_csv:
+        sampling_path = Path(args.sampling_csv)
+        if not sampling_path.exists():
+            sys.exit(f"{sampling_path} not found")
+        estimate = args.sampling_mode == "estimated"
+        zero_before_window = not (args.no_sampling_zero_before_window or estimate)
+        if estimate and not args.no_sampling_zero_before_window:
+            print("Warning: --sampling-mode estimated cannot fix the interval before the "
+                  "sampling window to 0 (the prior is LogNormal), so that interval is left "
+                  "out and BEAST assumes the oldest section's sampling proportion before "
+                  "the window.", file=sys.stderr)
+        sampling_secs = read_sampling_sections(sampling_path)
+        sampling_block, sp_values, sp_times = sampling_table(
+            sampling_secs, estimate, zero_before_window, args.reverse_sections,
+            args.sampling_sigma)
+        if og and sp_times and sp_times[-1] >= float(og.group(1)):
+            print(f"Warning: last sampling change time {sp_times[-1]} >= origin_initial "
+                  f"{og.group(1)}; origin_initial must be larger.", file=sys.stderr)
+
     new_dir = Path(args.output_dir)
     new_dir.mkdir(parents=True, exist_ok=True)
     tag = f"{args.variable}_{args.sections}"
@@ -314,12 +426,16 @@ def main():
                            means, sigmas, change_times,
                            set_initial=not args.keep_initial,
                            relocate_paths=not args.keep_paths,
-                           become_uninfectious_rate=args.become_uninfectious_rate)
+                           become_uninfectious_rate=args.become_uninfectious_rate,
+                           sampling_block=sampling_block)
     dest = new_dir / (args.output_name or f"config_beast_xml_{tag}.toml")
     dest.write_text(text)
     print(f"{dest}: variable={args.variable} sections={args.sections} "
           f"mean={fmt(means)} sigma={fmt(sigmas)} "
           f"change_times={change_times} ({times_from}) fasta={fasta}")
+    if sampling_block is not None:
+        print(f"  sampling proportion ({args.sampling_mode}, index 0 = most recent): "
+              f"{fmt_values(sp_values)} at ages {fmt_times(sp_times)}")
 
 
 if __name__ == "__main__":

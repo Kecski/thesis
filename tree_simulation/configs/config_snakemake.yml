@@ -13,4 +13,10 @@ sequencing_delay: 14 # days
 start: 0.2
 end: 0.7
 
+# Weekly tip sampling: how many tips are drawn at random from the full tree per interval, and
+# how long one interval is. The draw happens inside the observed period (start -> end), so the
+# sampled tree has at most tips_per_week * (end - start) * 365 / sampling_interval_days tips.
+tips_per_week: 5
+sampling_interval_days: 7
+
 tree_distance_prefix: "out"

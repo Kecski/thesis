@@ -217,6 +217,150 @@ def parse_re_prior(cfg, model):
     return intervals, change_times
 
 
+def parse_sampling(cfg):
+    """Read the [sampling] table and describe the sampling-proportion skyline.
+
+    Keys (all optional, so an old config keeps working):
+      values        one sampling proportion per interval, index 0 = the MOST RECENT interval
+                    (the same order as [re_prior], i.e. ages); a single value means a constant
+                    sampling proportion. Default: the old `initial` / a constant.
+      change_times  n-1 ages (years back from the most recent sample), strictly increasing.
+      estimate      false fixes the skyline to `values` (nothing about sampling is inferred);
+                    true (default) estimates it, with one LogNormal prior per interval centred
+                    on `values`.
+      sigma         log-scale SD of those priors, a single value or one per interval
+                    (default: prior_s).
+      initial       MCMC starting values (default: `values`).
+
+    A fixed skyline may contain zeros (e.g. a last, oldest interval with proportion 0 for the
+    time before the sampling window); an estimated one may not, because the prior is LogNormal
+    and BDMM-Prime's own sampling prior excludes zero.
+    """
+    samp = cfg.get("sampling", {})
+    estimate = bool(samp.get("estimate", True))
+
+    values = samp.get("values")
+    if values is None:
+        values = samp.get("initial", 0.1)
+    values = [float(v) for v in values] if isinstance(values, (list, tuple)) else [float(values)]
+    n = len(values)
+    if n < 1:
+        sys.exit("ERROR: [sampling] values must not be empty")
+    if any(not 0 <= v <= 1 for v in values):
+        sys.exit(f"ERROR: [sampling] values must lie in [0, 1]: {values}")
+    if not estimate and all(v == 0 for v in values):
+        sys.exit("ERROR: [sampling] every value is 0, so no tip could have been sampled")
+    if estimate and any(v <= 0 for v in values):
+        sys.exit("ERROR: [sampling] a value of 0 cannot be estimated (the prior is LogNormal "
+                 "and BDMM-Prime excludes zero). Set estimate = false to fix the skyline, "
+                 "or drop the zero interval.")
+
+    change_times = [float(t) for t in samp.get("change_times", [])]
+    if len(change_times) != n - 1:
+        sys.exit(f"ERROR: {n} sampling interval(s) need {n - 1} [sampling] change_times, "
+                 f"got {len(change_times)}")
+    if any(t <= 0 for t in change_times) or any(b <= a for a, b in zip(change_times, change_times[1:])):
+        sys.exit("ERROR: [sampling] change_times must be positive and strictly increasing")
+
+    def expand(name, default):
+        v = samp.get(name, default)
+        if v is None:
+            return [None] * n
+        return [float(x) for x in v] if isinstance(v, (list, tuple)) else [float(v)] * n
+
+    sigmas = expand("sigma", samp.get("prior_s", 1.25))
+    initial = expand("initial", None)
+    initial = [values[i] if initial[i] is None else initial[i] for i in range(n)]
+    for lst, what in ((sigmas, "sigma"), (initial, "initial")):
+        if len(lst) != n:
+            sys.exit(f"ERROR: [sampling] {what} needs 1 or {n} value(s), got {len(lst)}")
+    if estimate:
+        if any(s <= 0 for s in sigmas):
+            sys.exit("ERROR: [sampling] sigma must be > 0")
+        if any(not 0 < v <= 1 for v in initial):
+            sys.exit(f"ERROR: [sampling] initial values must lie in (0, 1]: {initial}")
+
+    return {"estimate": estimate, "values": values, "change_times": change_times,
+            "sigmas": sigmas, "initial": initial, "n": n}
+
+
+def build_sampling_blocks(samp, indent_state=12, indent_block=24, indent_prior=16,
+                          indent_op=8):
+    """The four XML blocks of the sampling proportion: the state node, the
+    <samplingProportion> element, the prior(s) and the operator.
+
+    They go together: when the skyline is fixed there is no state node, no prior and no
+    operator, and the values sit inside the <samplingProportion> element itself.
+    """
+    n = samp["n"]
+    change_times = samp["change_times"]
+    times_block = ""
+    if change_times:
+        pad = " " * (indent_block + 4)
+        times_block = (
+            f'\n{pad}<parameter id="samplingProportionChangeTimesEpi.t:sequences" '
+            f'spec="parameter.RealParameter" dimension="{len(change_times)}" estimate="false" '
+            f'lower="0.0" name="changeTimes">' + " ".join(fmt(t) for t in change_times)
+            + "</parameter>")
+
+    common = ('id="samplingProportionSPEpi.t:sequences" '
+              'spec="bdmmprime.parameterization.SkylineVectorParameter" '
+              'processLength="@processLengthBDMMPrime.t:sequences" timesAreAges="true" '
+              'typeSet="@typeSetBDMMPrime.t:sequences"')
+
+    if not samp["estimate"]:
+        pad = " " * (indent_block + 4)
+        values = (f'\n{pad}<parameter id="samplingProportionEpi.t:sequences" '
+                  f'spec="parameter.RealParameter" dimension="{n}" estimate="false" lower="0.0" '
+                  f'name="skylineValues" upper="1.0">'
+                  + " ".join(fmt(v) for v in samp["values"]) + "</parameter>")
+        block = (f'<samplingProportion {common}>{values}{times_block}\n'
+                 + " " * indent_block + "</samplingProportion>")
+        return {"state": "", "block": block, "priors": "", "operators": ""}
+
+    state = (f'<parameter id="samplingProportionEpi.t:sequences" spec="parameter.RealParameter" '
+             f'dimension="{n}" lower="0.0" name="stateNode" upper="1.0">'
+             + " ".join(fmt(v) for v in samp["initial"]) + "</parameter>")
+
+    if times_block:
+        block = (f'<samplingProportion {common} '
+                 f'skylineValues="@samplingProportionEpi.t:sequences">{times_block}\n'
+                 + " " * indent_block + "</samplingProportion>")
+    else:
+        block = f'<samplingProportion {common} skylineValues="@samplingProportionEpi.t:sequences"/>'
+
+    pad = " " * indent_prior
+    if n == 1:
+        # as before: one proportion, BDMM-Prime's own zero-excluding uniform prior
+        priors = (f'<distribution id="samplingProportionEpiPrior.t:sequences" '
+                  f'spec="bdmmprime.util.priors.ZeroExcludingPrior" '
+                  f'x="@samplingProportionEpi.t:sequences">\n'
+                  f'{pad}    <Uniform id="Uniform.19" name="distr"/>\n'
+                  f'{pad}</distribution>')
+    else:
+        blocks = []
+        for i, (value, sigma) in enumerate(zip(samp["values"], samp["sigmas"]), start=1):
+            blocks.append(
+                f'{pad}<prior id="samplingProportionEpiPrior{i}.t:sequences" name="distribution">\n'
+                f'{pad}    <x id="samplingProportionEpiSlice{i}.t:sequences" '
+                f'spec="feast.function.Slice" arg="@samplingProportionEpi.t:sequences" '
+                f'index="{i - 1}" count="1"/>\n'
+                f'{pad}    <LogNormal id="LogNormalSamplingProportionEpi{i}" '
+                f'meanInRealSpace="true" name="distr">\n'
+                f'{pad}        <parameter id="samplingProportionEpiPriorM{i}" '
+                f'spec="parameter.RealParameter" estimate="false" name="M">{fmt(value)}</parameter>\n'
+                f'{pad}        <parameter id="samplingProportionEpiPriorS{i}" '
+                f'spec="parameter.RealParameter" estimate="false" lower="0.0" upper="5.0" '
+                f'name="S">{fmt(sigma)}</parameter>\n'
+                f'{pad}    </LogNormal>\n'
+                f'{pad}</prior>')
+        priors = "\n".join(blocks).lstrip()
+
+    operators = ('<operator id="samplingProportionEpiScaler.t:sequences" spec="ScaleOperator" '
+                 'parameter="@samplingProportionEpi.t:sequences" weight="3.0"/>')
+    return {"state": state, "block": block, "priors": priors, "operators": operators}
+
+
 def build_re_priors(intervals, indent=16):
     """One <prior> per Re interval, each picking its element of ReEpi with feast's Slice."""
     pad = " " * indent
@@ -299,8 +443,10 @@ def main():
     validate_records(records)
     dates = tip_dates(records, cfg)
 
-    # ---- Re skyline
+    # ---- Re skyline and sampling proportion skyline
     intervals, change_times = parse_re_prior(cfg, model)
+    sampling = parse_sampling(cfg)
+    sampling_blocks = build_sampling_blocks(sampling)
     n_int = len(intervals)
     re_upper = float(model.get("re_upper", 10.0))
     re_init = [iv["initial"] for iv in intervals]
@@ -345,9 +491,14 @@ def main():
             + " ".join(fmt(t) for t in change_times) + "</parameter>"),
         "RE_PRIORS": build_re_priors(intervals),
         "BECOME_UNINFECTIOUS_RATE": fmt(model["become_uninfectious_rate"]),
-        "SAMPLING_PROPORTION_INITIAL": fmt(samp.get("initial", 0.1)),
+        # the old, single-value placeholders, for the templates that still use them
+        "SAMPLING_PROPORTION_INITIAL": " ".join(fmt(v) for v in sampling["initial"]),
         "SAMPLING_PRIOR_M": fmt(samp.get("prior_m", 1.0)),
         "SAMPLING_PRIOR_S": fmt(samp.get("prior_s", 1.25)),
+        "SAMPLING_PROPORTION_STATE_BLOCK": sampling_blocks["state"],
+        "SAMPLING_PROPORTION_BLOCK": sampling_blocks["block"],
+        "SAMPLING_PROPORTION_PRIORS": sampling_blocks["priors"],
+        "SAMPLING_PROPORTION_OPERATORS": sampling_blocks["operators"],
         "KAPPA": fmt(subst.get("kappa", 3.77)),
         "GAMMA_SHAPE": fmt(subst.get("gamma_shape", 0.5)),
         "GAMMA_CATEGORIES": int(subst.get("gamma_categories", 6)),
@@ -357,11 +508,22 @@ def main():
     xml = Path(template).read_text(encoding="utf-8")
     if not change_times:  # constant Re: no changeTimes element (same as becomeUninfectiousRate)
         xml = re.sub(r"^[ \t]*\{\{RE_CHANGE_TIMES_BLOCK\}\}[ \t]*\n", "", xml, flags=re.M)
+    # a fixed sampling proportion has no state node, no prior and no operator: drop those lines
+    for key in ("SAMPLING_PROPORTION_STATE_BLOCK", "SAMPLING_PROPORTION_PRIORS",
+                "SAMPLING_PROPORTION_OPERATORS"):
+        if not values[key]:
+            xml = re.sub(rf"^[ \t]*\{{\{{{key}\}}\}}[ \t]*\n", "", xml, flags=re.M)
     wanted = set(re.findall(r"\{\{(\w+)\}\}", xml))
     missing = wanted - set(values)
     if missing:
         sys.exit(f"ERROR: template has placeholders the script does not know: {sorted(missing)}")
-    unused = set(values) - wanted - {"RE_CHANGE_TIMES_BLOCK"}
+    unused = set(values) - wanted - {
+        "RE_CHANGE_TIMES_BLOCK",
+        # one of the two ways of writing the sampling proportion is always unused
+        "SAMPLING_PROPORTION_INITIAL", "SAMPLING_PRIOR_M", "SAMPLING_PRIOR_S",
+        "SAMPLING_PROPORTION_STATE_BLOCK", "SAMPLING_PROPORTION_BLOCK",
+        "SAMPLING_PROPORTION_PRIORS", "SAMPLING_PROPORTION_OPERATORS",
+    }
     if unused:
         print(f"WARNING: values not used by the template: {sorted(unused)}", file=sys.stderr)
     for key in wanted:
@@ -380,6 +542,13 @@ def main():
         print(f"  Re skyline: {n_int} intervals, change times (ages) = {change_times}")
     for i, iv in enumerate(intervals, start=1):
         print(f"    interval {i} (index {i - 1}): {describe(iv)}, initial={iv['initial']}")
+    how = "fixed" if not sampling["estimate"] else "estimated"
+    if sampling["n"] == 1:
+        print(f"  sampling  : constant sampling proportion, {how} ({sampling['values'][0]})")
+    else:
+        print(f"  sampling  : {sampling['n']} intervals, {how}, change times (ages) = "
+              f"{sampling['change_times']}")
+        print(f"    values (index 0 = most recent): {sampling['values']}")
 
 
 if __name__ == "__main__":

@@ -67,9 +67,26 @@ def parse_args():
         "--trajectory-file",
         "-j",
         type=str,
-        required=True,
+        default=None,
         help="Path to the trajectory file of the process (columns Sample, t, population, index, value). "
-             "Its 'Sample' index must match --tree-id; it gives the time at which each tip was sampled."
+             "Its 'Sample' index must match --tree-id; it gives the time at which each tip was sampled. "
+             "Not needed with --sampling-times-csv."
+    )
+    p.add_argument(
+        "--sampling-times-csv",
+        type=str,
+        default=None,
+        help="csv with the columns name,time giving the sampling time of every tip, as written by "
+             "sample_weekly_tips.py. Use it for a tree whose tips were drawn from the full tree "
+             "after the simulation: the times are then known per tip and the trajectory is not read."
+    )
+    p.add_argument(
+        "--tree-index",
+        type=int,
+        default=None,
+        help="index of the tree inside --tree-file, if it differs from --tree-id (default: --tree-id). "
+             "The weekly sampling writes one tree per file, so that index is 0 while --tree-id "
+             "still names the simulation and the output folder."
     )
     p.add_argument(
         "--process-length",
@@ -156,11 +173,18 @@ def main():
     cfg["tree_file"] = cli_args.tree_file
     cfg["tree_id"] = cli_args.tree_id
     cfg["trajectory_file"] = cli_args.trajectory_file
+    cfg["sampling_times_csv"] = cli_args.sampling_times_csv
+    cfg["tree_index"] = cli_args.tree_index
     cfg["process_length"] = cli_args.process_length
     cfg["sequencing_delay"] = cli_args.sequencing_delay  # in days, as given
     validate_config(cfg)
 
-    if not Path(cfg["trajectory_file"]).exists():
+    if cfg["sampling_times_csv"]:
+        if not Path(cfg["sampling_times_csv"]).exists():
+            sys.exit(f"Error: Sampling times csv not found at '{cfg['sampling_times_csv']}'.")
+    elif not cfg["trajectory_file"]:
+        sys.exit("Error: give either --trajectory-file or --sampling-times-csv to date the tips.")
+    elif not Path(cfg["trajectory_file"]).exists():
         sys.exit(f"Error: Trajectory file not found at '{cfg['trajectory_file']}'.")
 
     # The simulation "now": only logged, the tip dates do not depend on it
@@ -210,6 +234,8 @@ def main():
         tree_file=cfg["tree_file"],
         tree_id=cfg["tree_id"],
         trajectory_file=cfg["trajectory_file"],
+        sampling_times_file=cfg["sampling_times_csv"],
+        tree_index=cfg["tree_index"],
         process_length=cfg["process_length"],
         root_sequence=root_sequence,
         sub_model=cfg["sub_model"],
