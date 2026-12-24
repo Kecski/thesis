@@ -185,14 +185,14 @@ def read_sampling_sections(path):
     return rows
 
 
-def sampling_table(secs, mode, zero_before_window, reverse, sigma, initial):
+def sampling_table(secs, mode, zero_before_window, reverse, initial):
     """The text of the [sampling] table: a sampling proportion skyline over the sections.
 
-    The sampling proportion is not known in reality, so with mode "estimated" (the default) only
-    the interval boundaries are taken from the csv and BEAST infers the values themselves with
-    an uninformative prior. The measured values are written into the config only for the two
-    deliberate exceptions: mode "fixed" (BEAST is told the truth) and mode "informative" (the
-    truth becomes the mean of one LogNormal prior per interval).
+    The sampling proportion is not known in reality, so with mode "estimated" (the default)
+    only the interval boundaries are taken from the csv: BEAST infers the proportion of every
+    section with BDMM-Prime's zero-excluding uniform prior, the same prior as in
+    template_uniform_sp_prior.xml. The measured values are written into the config only for
+    mode "fixed", where BEAST is deliberately told the truth.
 
     The csv is in simulation time, the config in ages (years back from the end of the last
     section), so with --reverse-sections index 0 is the most recent section, exactly like
@@ -221,19 +221,12 @@ def sampling_table(secs, mode, zero_before_window, reverse, sigma, initial):
         lines += ["# Fixed to the proportions measured from the simulation.",
                   "estimate = false",
                   f"values = {fmt_values(values + ([0.0] if zero_before_window else []))}"]
-    elif mode == "informative":
-        lines += ["# Estimated, with one LogNormal prior per interval centred on the measured",
-                  "# proportion. Informative: only for a deliberate check against the truth.",
-                  "estimate = true",
-                  'prior = "lognormal"',
-                  f"values = {fmt_values(values)}",
-                  f"sigma = {sigma:g}"]
     else:  # estimated
-        lines += ["# Estimated by BEAST with an uninformative (zero-excluding uniform) prior:",
-                  "# the sampling proportion is not known in reality. The measured values stay",
-                  "# in the sampling-proportion csv, for evaluating and plotting the results.",
+        lines += ["# Estimated by BEAST, every interval with the same zero-excluding uniform",
+                  "# prior as in template_uniform_sp_prior.xml: the sampling proportion is not",
+                  "# known in reality. The measured values stay in the sampling-proportion csv,",
+                  "# for evaluating and plotting the results.",
                   "estimate = true",
-                  'prior = "uniform"',
                   f"dimension = {len(values)}",
                   f"initial = {initial:g}"]
     if zero_before_window:
@@ -344,16 +337,12 @@ def main():
                          "rewritten as a skyline with one value per section. Without it the "
                          "template's [sampling] table is left alone.")
     ap.add_argument("--sampling-mode", "--sampling_mode",
-                    choices=["estimated", "informative", "fixed"], default="estimated",
+                    choices=["estimated", "fixed"], default="estimated",
                     help="what BEAST is told about the sampling proportion. 'estimated' "
-                         "(default): only the interval boundaries come from the csv and the "
-                         "values are inferred with an uninformative prior, as in reality they "
-                         "are unknown. 'informative': the measured values become the mean of "
-                         "one LogNormal prior per interval. 'fixed': the measured values are "
-                         "used as they are (estimate = false).")
-    ap.add_argument("--sampling-sigma", "--sampling_sigma", type=float, default=0.5,
-                    help="log-scale SD of those priors, only used with "
-                         "--sampling-mode informative (default: 0.5)")
+                         "(default): only the interval boundaries come from the csv and every "
+                         "section's proportion is inferred with a zero-excluding uniform "
+                         "prior, as in reality the value is unknown. 'fixed': the measured "
+                         "values are used as they are (estimate = false).")
     ap.add_argument("--sampling-initial", "--sampling_initial", type=float, default=0.1,
                     help="MCMC starting value of every estimated sampling proportion, only "
                          "used with --sampling-mode estimated (default: 0.1). It is a starting "
@@ -436,7 +425,7 @@ def main():
         sampling_secs = read_sampling_sections(sampling_path)
         sampling_block, sp_values, sp_times = sampling_table(
             sampling_secs, args.sampling_mode, zero_before_window, args.reverse_sections,
-            args.sampling_sigma, args.sampling_initial)
+            args.sampling_initial)
         if og and sp_times and sp_times[-1] >= float(og.group(1)):
             print(f"Warning: last sampling change time {sp_times[-1]} >= origin_initial "
                   f"{og.group(1)}; origin_initial must be larger.", file=sys.stderr)

@@ -94,8 +94,10 @@ sd`, plus `n_sampled` and `n_removed` for inspection), so `make_beast_config.py`
 
 ## In BEAST (steps 5 and 6)
 
-The sampling proportion is **not known in reality**, so BEAST infers it. The measured values are
-for evaluating and plotting the results, not for the inference.
+The sampling proportion is **not known in reality**, so BEAST infers it, with BDMM-Prime's
+zero-excluding **uniform** prior on every interval — the same prior as in
+`template_uniform_sp_prior.xml`, only over a vector instead of a single value. The measured
+values are for evaluating and plotting the results, not for the inference.
 
 `make_beast_config.py --sampling-csv ...` rewrites the `[sampling]` table of the config as a
 skyline whose intervals are the sections:
@@ -103,7 +105,6 @@ skyline whose intervals are the sections:
 ```toml
 [sampling]
 estimate = true
-prior = "uniform"                     # zero-excluding uniform: nothing is assumed
 dimension = 10                        # one estimated proportion per section
 initial = 0.1                         # MCMC starting value, not a prior
 zero_before_window = true
@@ -114,9 +115,8 @@ change_times = [0.05, 0.1, ..., 0.5]  # ages, years back from the end of the las
 
 | mode | what goes into the config |
 |---|---|
-| `estimated` (default) | only the interval boundaries; the values are inferred with an uninformative prior |
-| `informative` | the measured values as the mean of one LogNormal prior per interval (`--sampling-sigma`) |
-| `fixed` | the measured values as they are, `estimate = false` |
+| `estimated` (default) | only the interval boundaries; every section's proportion is inferred under the uniform prior |
+| `fixed` | the measured values as they are, `estimate = false`; nothing about sampling is inferred |
 
 The last, oldest interval is fixed to 0 in every mode: nothing could be sampled before the
 window, and without it BEAST would assume the window's sampling proportion all the way back to

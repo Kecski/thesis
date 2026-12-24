@@ -544,11 +544,11 @@ rule make_beast_configs:
         variable = "R",
         delta = 73,
         # What BEAST is told about the sampling proportion. 'estimated': only the section
-        # boundaries are taken from the measured csv and BEAST infers the proportions with an
-        # uninformative prior, as in reality they are unknown; the measured values are kept
-        # for evaluating and plotting the results. 'informative' would centre a prior per
-        # section on them, 'fixed' would hand them to BEAST as they are. Either way the
-        # interval before the sampling window is fixed to 0, where nothing was sampled.
+        # boundaries are taken from the measured csv and BEAST infers every section's
+        # proportion with the zero-excluding uniform prior, as in reality the value is
+        # unknown; the measured values are kept for evaluating and plotting the results.
+        # 'fixed' would hand them to BEAST as they are. Either way the interval before the
+        # sampling window is fixed to 0, where nothing was sampled.
         sampling_mode = "estimated"
     group: "non_ww_priors_and_ww_corr"
     threads: 1
