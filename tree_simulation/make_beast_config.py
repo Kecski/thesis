@@ -185,13 +185,19 @@ def read_sampling_sections(path):
     return rows
 
 
-def sampling_table(secs, estimate, zero_before_window, reverse, sigma):
-    """The text of the [sampling] table: one sampling proportion per section.
+def sampling_table(secs, mode, zero_before_window, reverse, sigma, initial):
+    """The text of the [sampling] table: a sampling proportion skyline over the sections.
+
+    The sampling proportion is not known in reality, so with mode "estimated" (the default) only
+    the interval boundaries are taken from the csv and BEAST infers the values themselves with
+    an uninformative prior. The measured values are written into the config only for the two
+    deliberate exceptions: mode "fixed" (BEAST is told the truth) and mode "informative" (the
+    truth becomes the mean of one LogNormal prior per interval).
 
     The csv is in simulation time, the config in ages (years back from the end of the last
     section), so with --reverse-sections index 0 is the most recent section, exactly like
-    [re_prior]. With zero_before_window a last, oldest interval of 0 is added for the time
-    before the sampling window, where nothing could be sampled.
+    [re_prior]. With zero_before_window one more interval is added, the oldest one, fixed to 0
+    for the time before the sampling window, where nothing could be sampled.
     """
     values = [r["mean"] for r in secs]
     present = secs[-1]["end"]
@@ -202,22 +208,38 @@ def sampling_table(secs, estimate, zero_before_window, reverse, sigma):
         times = [r["start"] for r in secs[1:]]
     if zero_before_window:
         if not reverse:
-            sys.exit("--sampling-zero-before-window needs --reverse-sections (the oldest "
-                     "interval is the last one only when index 0 is the most recent).")
-        values = values + [0.0]
+            sys.exit("The interval before the sampling window needs --reverse-sections (it is "
+                     "the last one only when index 0 is the most recent).")
         times = times + [present - secs[0]["start"]]
     if any(b <= a for a, b in zip(times, times[1:])) or any(t <= 0 for t in times):
         sys.exit(f"The sampling change times are not positive and increasing: {times}")
 
     lines = ["[sampling]",
              "# Sampling proportion skyline, written by make_beast_config.py.",
-             "# One value per interval; index 0 is the most recent interval (ages), as in [re_prior].",
-             f"estimate = {'true' if estimate else 'false'}",
-             f"values = {fmt_values(values)}",
-             f"change_times = {fmt_times(times)}"]
-    if estimate:
-        lines.append(f"sigma = {sigma:g}")
-        lines.append(f"initial = {fmt_values(values)}")
+             "# One interval per section; index 0 is the most recent one (ages), as in [re_prior]."]
+    if mode == "fixed":
+        lines += ["# Fixed to the proportions measured from the simulation.",
+                  "estimate = false",
+                  f"values = {fmt_values(values + ([0.0] if zero_before_window else []))}"]
+    elif mode == "informative":
+        lines += ["# Estimated, with one LogNormal prior per interval centred on the measured",
+                  "# proportion. Informative: only for a deliberate check against the truth.",
+                  "estimate = true",
+                  'prior = "lognormal"',
+                  f"values = {fmt_values(values)}",
+                  f"sigma = {sigma:g}"]
+    else:  # estimated
+        lines += ["# Estimated by BEAST with an uninformative (zero-excluding uniform) prior:",
+                  "# the sampling proportion is not known in reality. The measured values stay",
+                  "# in the sampling-proportion csv, for evaluating and plotting the results.",
+                  "estimate = true",
+                  'prior = "uniform"',
+                  f"dimension = {len(values)}",
+                  f"initial = {initial:g}"]
+    if zero_before_window:
+        lines += ["# The oldest interval is fixed to 0: nothing was sampled before the window.",
+                  "zero_before_window = true"]
+    lines.append(f"change_times = {fmt_times(times)}")
     return "\n".join(lines) + "\n\n", values, times
 
 
@@ -321,22 +343,29 @@ def main():
                          "compute_sampling_proportion.py). If given, the [sampling] table is "
                          "rewritten as a skyline with one value per section. Without it the "
                          "template's [sampling] table is left alone.")
-    ap.add_argument("--sampling-mode", "--sampling_mode", choices=["fixed", "estimated"],
-                    default="fixed",
-                    help="'fixed' (default): BEAST uses the computed sampling proportions as "
-                         "they are (estimate = false). 'estimated': they become the means of "
-                         "one LogNormal prior per interval and are still inferred.")
+    ap.add_argument("--sampling-mode", "--sampling_mode",
+                    choices=["estimated", "informative", "fixed"], default="estimated",
+                    help="what BEAST is told about the sampling proportion. 'estimated' "
+                         "(default): only the interval boundaries come from the csv and the "
+                         "values are inferred with an uninformative prior, as in reality they "
+                         "are unknown. 'informative': the measured values become the mean of "
+                         "one LogNormal prior per interval. 'fixed': the measured values are "
+                         "used as they are (estimate = false).")
     ap.add_argument("--sampling-sigma", "--sampling_sigma", type=float, default=0.5,
                     help="log-scale SD of those priors, only used with "
-                         "--sampling-mode estimated (default: 0.5)")
+                         "--sampling-mode informative (default: 0.5)")
+    ap.add_argument("--sampling-initial", "--sampling_initial", type=float, default=0.1,
+                    help="MCMC starting value of every estimated sampling proportion, only "
+                         "used with --sampling-mode estimated (default: 0.1). It is a starting "
+                         "point, not a prior, so it says nothing about the truth.")
     ap.add_argument("--no-sampling-zero-before-window", "--no_sampling_zero_before_window",
                     action="store_true",
                     help="do not add the extra oldest interval with sampling proportion 0 for "
-                         "the time before the sampling window. The extra interval is only "
-                         "possible with --sampling-mode fixed and is added by default there, "
-                         "because nothing was sampled before the window and BEAST would "
-                         "otherwise assume the window's sampling proportion all the way back "
-                         "to the origin.")
+                         "the time before the sampling window. It is added by default, because "
+                         "nothing was sampled before the window and BEAST would otherwise "
+                         "assume the window's sampling proportion all the way back to the "
+                         "origin. (When the rest is estimated, feast's Concatenate glues the "
+                         "estimated vector and that fixed 0 together.)")
     ap.add_argument("--keep-paths", action="store_true",
                     help="do not re-express relative paths (template/output/fasta/dates_csv) "
                          "relative to the new config's folder")
@@ -403,17 +432,11 @@ def main():
         sampling_path = Path(args.sampling_csv)
         if not sampling_path.exists():
             sys.exit(f"{sampling_path} not found")
-        estimate = args.sampling_mode == "estimated"
-        zero_before_window = not (args.no_sampling_zero_before_window or estimate)
-        if estimate and not args.no_sampling_zero_before_window:
-            print("Warning: --sampling-mode estimated cannot fix the interval before the "
-                  "sampling window to 0 (the prior is LogNormal), so that interval is left "
-                  "out and BEAST assumes the oldest section's sampling proportion before "
-                  "the window.", file=sys.stderr)
+        zero_before_window = not args.no_sampling_zero_before_window
         sampling_secs = read_sampling_sections(sampling_path)
         sampling_block, sp_values, sp_times = sampling_table(
-            sampling_secs, estimate, zero_before_window, args.reverse_sections,
-            args.sampling_sigma)
+            sampling_secs, args.sampling_mode, zero_before_window, args.reverse_sections,
+            args.sampling_sigma, args.sampling_initial)
         if og and sp_times and sp_times[-1] >= float(og.group(1)):
             print(f"Warning: last sampling change time {sp_times[-1]} >= origin_initial "
                   f"{og.group(1)}; origin_initial must be larger.", file=sys.stderr)
@@ -434,8 +457,10 @@ def main():
           f"mean={fmt(means)} sigma={fmt(sigmas)} "
           f"change_times={change_times} ({times_from}) fasta={fasta}")
     if sampling_block is not None:
-        print(f"  sampling proportion ({args.sampling_mode}, index 0 = most recent): "
-              f"{fmt_values(sp_values)} at ages {fmt_times(sp_times)}")
+        measured = (f" measured {fmt_values(sp_values)}" if args.sampling_mode != "estimated"
+                    else " (values not written into the config)")
+        print(f"  sampling proportion: {args.sampling_mode}, {len(sp_times) + 1} intervals at "
+              f"ages {fmt_times(sp_times)},{measured}")
 
 
 if __name__ == "__main__":

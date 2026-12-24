@@ -63,15 +63,21 @@ initial = 1
 
 [sampling]
 # Sampling proportion. With the weekly tip sampling it changes over time, so this table is
-# normally overwritten by make_beast_config.py --sampling-csv, which writes:
-#   estimate      false: BEAST uses `values` as they are; true: they are the means of one
-#                 LogNormal prior per interval and the skyline is still inferred
-#   values        one proportion per interval, index 0 = the MOST RECENT interval (ages),
-#                 the same order as [re_prior]. A fixed skyline may end in 0, for the time
-#                 before the sampling window.
-#   change_times  n-1 ages (years back from the most recent sample), strictly increasing
-#   sigma         log-scale SD of those priors (only used when estimate = true)
-#   initial       MCMC starting values (default: `values`)
+# normally overwritten by make_beast_config.py --sampling-csv. The proportion is not known in
+# reality, so by default only the interval boundaries come from the measured csv and BEAST
+# infers the values with an uninformative prior. The keys written there:
+#   estimate            true: the skyline is inferred; false: it is fixed to `values`
+#   prior               "uniform" (nothing assumed) or "lognormal" (one informative prior per
+#                       interval, centred on `values`)
+#   dimension           number of estimated intervals, when `values` is not given
+#   values              one proportion per interval, index 0 = the MOST RECENT interval (ages),
+#                       the same order as [re_prior]. Only for estimate = false or "lognormal".
+#   zero_before_window  true: one more, oldest interval fixed to 0 for the time before the
+#                       sampling window (feast's Concatenate glues it to the estimated vector)
+#   change_times        ages (years back from the most recent sample), one fewer than the total
+#                       number of intervals, strictly increasing
+#   sigma               log-scale SD of the LogNormal priors
+#   initial             MCMC starting value(s) of the estimated intervals
 # The values below are the fallback for a constant sampling proportion: one estimated value
 # with BDMM-Prime's zero-excluding uniform prior, as before.
 estimate = true

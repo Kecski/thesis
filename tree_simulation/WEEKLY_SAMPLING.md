@@ -94,27 +94,45 @@ sd`, plus `n_sampled` and `n_removed` for inspection), so `make_beast_config.py`
 
 ## In BEAST (steps 5 and 6)
 
+The sampling proportion is **not known in reality**, so BEAST infers it. The measured values are
+for evaluating and plotting the results, not for the inference.
+
 `make_beast_config.py --sampling-csv ...` rewrites the `[sampling]` table of the config as a
-skyline:
+skyline whose intervals are the sections:
 
 ```toml
 [sampling]
-estimate = false
-values = [0.0038, 0.0039, ..., 0.0202, 0]   # index 0 = the MOST RECENT interval (ages)
-change_times = [0.05, 0.1, ..., 0.5]        # ages, years back from the end of the last section
+estimate = true
+prior = "uniform"                     # zero-excluding uniform: nothing is assumed
+dimension = 10                        # one estimated proportion per section
+initial = 0.1                         # MCMC starting value, not a prior
+zero_before_window = true
+change_times = [0.05, 0.1, ..., 0.5]  # ages, years back from the end of the last section
 ```
 
-* `--sampling-mode fixed` (the default) gives BEAST the measured values as they are
-  (`estimate = false`), so only Re is inferred.
-* `--sampling-mode estimated` instead turns them into one LogNormal prior per interval
-  (`--sampling-sigma`) and keeps the skyline estimated.
-* The last, oldest interval is 0: nothing could be sampled before the window, and without it
-  BEAST would assume the window's sampling proportion all the way back to the origin. It is only
-  possible with `fixed`, because a LogNormal prior cannot sit on 0 (and BDMM-Prime's own sampling
-  prior excludes zero), so `estimated` leaves that interval out and warns.
-* The interval order is the same as for `[re_prior]`: with `--reverse-sections`, index 0 is the
-  most recent interval and the change times are ages measured back from the end of the last
-  section.
+`--sampling-mode` chooses what BEAST is told:
+
+| mode | what goes into the config |
+|---|---|
+| `estimated` (default) | only the interval boundaries; the values are inferred with an uninformative prior |
+| `informative` | the measured values as the mean of one LogNormal prior per interval (`--sampling-sigma`) |
+| `fixed` | the measured values as they are, `estimate = false` |
+
+The last, oldest interval is fixed to 0 in every mode: nothing could be sampled before the
+window, and without it BEAST would assume the window's sampling proportion all the way back to
+the origin, which biases the oldest Re interval (the root of the sampled tree lies well before
+the window). While the other intervals are estimated, `feast.function.Concatenate` glues the
+estimated vector and that fixed 0 into the one `skylineValues` function BDMM-Prime asks for —
+`skylineValues` is an `Input<Function>`, so it does not have to be a single `RealParameter`.
+`--no-sampling-zero-before-window` turns it off.
+
+The interval order is the same as for `[re_prior]`: with `--reverse-sections`, index 0 is the
+most recent interval and the change times are ages measured back from the end of the last
+section.
+
+The scale operator's weight is `3 x number of estimated intervals`, because a `ScaleOperator` on
+a vector moves one randomly picked element per proposal; with a single proportion that is the
+old weight of 3.
 
 `templates/beast_xmls/template_sp_skyline.xml` is the old
 `template_uniform_st_prior_with_less_loggers.xml` with four placeholders for the sampling
@@ -122,3 +140,10 @@ proportion (state node, the `<samplingProportion>` element, the prior(s) and the
 the skyline is fixed, the state node, the prior and the operator are dropped and the values sit
 inside the element itself. The old template still works: a config without `[sampling] values`
 gives one estimated proportion with the zero-excluding uniform prior, exactly as before.
+
+## Evaluating the result
+
+`data/sampled_trees/tree_<id>/sampling_proportion_sections.csv` holds the realized proportion of
+every section of that simulation, with the tip and removal counts it came from. It differs per
+simulation, so it is a per-tree truth, not a single number: `compare_beast_logs.py`, which pools
+the trees, no longer gets a `samplingProportion` truth.
