@@ -117,6 +117,70 @@ def compute_tip_dates(tree, sampling_times: list, process_start_date: float,
             for t, (_, leaf) in zip(times, leaves)}
 
 
+def load_tip_times_csv(path: str) -> dict:
+    """
+    Reads the sampling time of every tip from a csv with the columns `name` and `time`
+    (as written by sample_weekly_tips.py).
+
+    Args:
+        path (str): Path to the csv.
+
+    Returns:
+        dict: tip name -> time since the start of the process, in years.
+    """
+    with open(path, newline="") as f:
+        reader = csv.DictReader(f)
+        missing = {"name", "time"} - set(reader.fieldnames or [])
+        if missing:
+            raise ValueError(f"{path} is missing column(s): {', '.join(sorted(missing))}.")
+        times = {row["name"]: float(row["time"]) for row in reader}
+    if not times:
+        raise ValueError(f"{path} has no rows.")
+    return times
+
+
+def tip_dates_from_times(tree, times: dict, process_start_date: float,
+                         process_length: float, tol: float=DATE_MATCH_TOLERANCE) -> dict:
+    """
+    Returns {tip name: sampling date} from a tip -> time table, the counterpart of
+    compute_tip_dates() for a tree whose tips were drawn after the simulation
+    (sample_weekly_tips.py), where the times are known per tip instead of only as a list.
+
+    The times are checked against the tree the same way as in compute_tip_dates(): every tip's
+    time minus its distance from the root must give the same root time, which catches a tree
+    and a time table that do not belong together.
+
+    Args:
+        tree (dendropy.Tree): The phylogenetic tree with branch lengths.
+        times (dict): tip name -> time since the start of the process, from load_tip_times_csv().
+        process_start_date (float): Date of the origin of the process (time 0 of the trajectory).
+        process_length (float): Length of the process.
+        tol (float): Largest accepted inconsistency, in time units.
+
+    Returns:
+        dict: tip name -> sampling date.
+    """
+    names = ["_".join(leaf.taxon.label.split(" ")) for leaf in tree.leaf_node_iter()]
+    missing = [n for n in names if n not in times]
+    if missing:
+        raise ValueError(f"No sampling time for {len(missing)} tip(s) of the tree, "
+                         f"e.g. {missing[:3]}. Check that the time table and the tree belong "
+                         "to the same simulation.")
+    late = [n for n in names if times[n] > process_length + tol]
+    if late:
+        raise ValueError(f"Tip {late[0]} is sampled at t={times[late[0]]}, after the end of the "
+                         f"process (process_length={process_length}). Check process_length.")
+
+    root_times = [times["_".join(leaf.taxon.label.split(" "))] - leaf.distance_from_root()
+                  for leaf in tree.leaf_node_iter()]
+    if max(root_times) - min(root_times) > tol or min(root_times) < -tol:
+        raise ValueError("The root-to-tip distances of the tree do not match the given sampling "
+                         f"times (implied root time between {min(root_times)} and "
+                         f"{max(root_times)}; it should be one constant value >= 0).")
+
+    return {n: process_start_date + times[n] for n in names}
+
+
 def add_dates(input_fasta: str, tip_dates: dict) -> None:
     """
     Appends the tip dates to the FASTA headers.
@@ -166,8 +230,10 @@ def save_tree_with_dates(tree, output_file: str, tip_dates: dict,
 def simulate_sequences_on_tree(tree_file: str,
                                tree_id: int,
                                root_sequence: str,
-                               trajectory_file: str,
+                               trajectory_file: Optional[str],
                                process_length: float,
+                               sampling_times_file: Optional[str]=None,
+                               tree_index: Optional[int]=None,
                                sub_model: str="HKY",
                                clock_rate: float=1.0,
                                frequencies: list[float]=[0.25, 0.25, 0.25, 0.25],
@@ -213,8 +279,19 @@ def simulate_sequences_on_tree(tree_file: str,
 
     # Work out the tip dates first, so a tree/trajectory mismatch fails before any sequences are simulated
     dp_trees = dendropy.TreeList.get(path=tree_file, schema="nexus")
-    sampling_times = load_sampling_times(trajectory_file, tree_id)
-    tip_dates = compute_tip_dates(dp_trees[tree_id], sampling_times, process_start_date, process_length)
+    index = tree_id if tree_index is None else tree_index
+    if index >= len(dp_trees):
+        raise ValueError(f"Tree index {index} but {tree_file} only has {len(dp_trees)} tree(s).")
+    if sampling_times_file:
+        # the tips were drawn from the full tree after the simulation, so their times are
+        # known per tip and do not have to be paired up with the trajectory by order
+        tip_dates = tip_dates_from_times(dp_trees[index], load_tip_times_csv(sampling_times_file),
+                                         process_start_date, process_length)
+    else:
+        if not trajectory_file:
+            raise ValueError("Either a trajectory file or a sampling times csv is needed to date the tips.")
+        sampling_times = load_sampling_times(trajectory_file, tree_id)
+        tip_dates = compute_tip_dates(dp_trees[index], sampling_times, process_start_date, process_length)
     # The date in the names is the sequencing date: sampling date + delay (the checks above use sampling times)
     tip_dates = {name: date + sequencing_delay for name, date in tip_dates.items()}
 
@@ -252,7 +329,10 @@ def simulate_sequences_on_tree(tree_file: str,
         
     # partition = pyvolve.Partition(models=model, root_sequence=root_sequence)
         
-    tree = pyvolve.read_tree(tree=dp_trees[tree_id].as_string(schema="newick"), scale_tree=clock_rate)
+    # suppress_rooting: pyvolve's newick parser expects the string to start with "(", so the
+    # leading "[&R]" comment that dendropy writes for a rooted tree has to stay out
+    tree = pyvolve.read_tree(tree=dp_trees[index].as_string(schema="newick", suppress_rooting=True),
+                             scale_tree=clock_rate)
     evolver = pyvolve.Evolver(partitions=partitions, tree=tree)
     
     # Output files for each tree
@@ -282,7 +362,7 @@ def simulate_sequences_on_tree(tree_file: str,
     if output_tree_file is None:
         ext = "nex" if tree_schema == "nexus" else "nwk"
         output_tree_file = tree_dir / f"tree_with_dates.{ext}"
-    save_tree_with_dates(dp_trees[tree_id], output_tree_file, tip_dates, tree_schema)
+    save_tree_with_dates(dp_trees[index], output_tree_file, tip_dates, tree_schema)
 
     with open(rates_file, "w") as f:
         f.write("Site_Index\tPartition_Index\tRate_Category\n")

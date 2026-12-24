@@ -20,6 +20,8 @@ simulation_length = config.get("simulation_length", 1.0)
 sequencing_delay = config.get("sequencing_delay", 0)
 tree_distance_prefix = config.get("tree_distance_prefix", "out")
 process_length = simulation_length + sequencing_delay / 365
+tips_per_week = config.get("tips_per_week", 5)
+sampling_interval_days = config.get("sampling_interval_days", 7)
 
 # Loading the parameter for the start date of the simulated epidemic
 with open(f"{base_configs_dir}/config_sequence_mutation.toml", "rb") as f:
@@ -34,8 +36,10 @@ num_sections = 10
 with open(f"{base_configs_dir}/config_remaster_xml.toml", "rb") as f:
     config_remaster = tomllib.load(f)
 
-# TODO: this is not correct, as it only works if the smapling proportion is constant over the whole period. Need adjustment later. Maybe also change to the plotting scripts
-real_sampling_proportion = config_remaster["sampling_rate"][1] / (config_remaster["sampling_rate"][1] + config_remaster["death_rate"][1])
+# There is no single true sampling proportion any more: the tips are drawn weekly from the full
+# tree, so the realized proportion differs per section and per simulation. It is measured by
+# compute_sampling_proportion.py (one csv per tree) and written into the BEAST configs from
+# there, which is why it is no longer passed to compare_beast_logs as a scalar truth.
 # real_Re = np.array(config_remaster["birth_rate"]) / (np.array(config_remaster["death_rate"]) + np.array(config_remaster["sampling_rate"]))
 #real_Re = np.flip(real_Re) # The values have to be in reverse order as beast looks at time the opposite way, going back towards the origin
 # real_change_times = list(map(str, [simulation_length - x for x in config_remaster["change_times_birth"]])) # As beast looks at the time backwards we need to calculate how much time ago did a change happen
@@ -148,7 +152,6 @@ rule run_remaster:
         xml = f"{data_dir}/remaster_trees/{remaster_output_name}.xml"
     output:
         full_trees = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.full.trees",
-        sampled_trees = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.sampled.trees",
         traj = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.traj"
     params:
         working_dir = f"{data_dir}/remaster_trees",
@@ -279,10 +282,79 @@ rule make_base_csvs:
             --output {output.base_summary}
         """
 
+# Draw a few tips per week at random from the full tree: these are the sampled tree.
+# Replaces ReMASTER's own sampling reaction, which produced far too many tips in the
+# extreme scenarios for BEAST to handle, and spaces the sequences evenly over the period.
+rule sample_weekly_tips:
+    input:
+        script = "sample_weekly_tips.py",
+        full_trees = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.full.trees"
+    output:
+        tree = f"{data_dir}/sampled_trees/tree_{{tree_id}}/sampled.trees",
+        times = f"{data_dir}/sampled_trees/tree_{{tree_id}}/sampling_times.csv",
+        counts = f"{data_dir}/sampled_trees/tree_{{tree_id}}/weekly_counts.csv"
+    params:
+        process_length = process_length,
+        window_start = start,
+        window_end = end,
+        tips_per_week = tips_per_week,
+        interval_days = sampling_interval_days,
+        seed = seed
+    group: "weekly_sampling"
+    threads: 1
+    resources:
+        runtime = lambda wildcards, attempt: 30 * attempt,
+        mem_mb_per_cpu = lambda wildcards, attempt: 4000 * attempt
+    shell:
+        """
+        uv run {input.script} \
+            --full-trees {input.full_trees} \
+            --tree-id {wildcards.tree_id} \
+            --process-length {params.process_length} \
+            --window-start {params.window_start} \
+            --window-end {params.window_end} \
+            --tips-per-week {params.tips_per_week} \
+            --interval-days {params.interval_days} \
+            --seed {params.seed} \
+            --output-tree {output.tree} \
+            --output-times {output.times} \
+            --output-counts {output.counts}
+        """
+
+# The sampling proportion is now whatever the weekly draw produced, so it is measured per
+# section from the trajectory instead of being read off the simulation's rates.
+rule compute_sampling_proportion:
+    input:
+        script = "compute_sampling_proportion.py",
+        traj = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.traj",
+        times = f"{data_dir}/sampled_trees/tree_{{tree_id}}/sampling_times.csv"
+    output:
+        sections = f"{data_dir}/sampled_trees/tree_{{tree_id}}/sampling_proportion_sections.csv"
+    params:
+        start = start,
+        end = end,
+        n_sections = num_sections
+    group: "weekly_sampling"
+    threads: 1
+    resources:
+        runtime = lambda wildcards, attempt: 30 * attempt,
+        mem_mb_per_cpu = lambda wildcards, attempt: 4000 * attempt
+    shell:
+        """
+        uv run {input.script} {input.traj} \
+            --sampled-times {input.times} \
+            --sample {wildcards.tree_id} \
+            --period-start {params.start} \
+            --period-end {params.end} \
+            --n-sections {params.n_sections} \
+            -o {output.sections}
+        """
+
 rule get_tree_sizes:
     input:
         script = "get_tree_sizes.py",
-        sampled_trees = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.sampled.trees",
+        sampled_trees = expand(f"{data_dir}/sampled_trees/tree_{{tree_id}}/sampled.trees",
+                               tree_id=TREE_IDS),
         full_trees = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.full.trees"
     output:
         sampled_sizes = f"{data_dir}/remaster_trees/logs/sampled_tree_sizes.csv",
@@ -297,14 +369,14 @@ rule get_tree_sizes:
     shell:
         """
         uv run {input.script} \
-            --tree {input.sampled_trees} \
+            --trees {input.sampled_trees} \
             --output {params.output_sampled}
 
         uv run {input.script} \
-            --tree {input.full_trees} \
+            --trees {input.full_trees} \
             --output {params.output_full}
         """
-    
+
 
 # Simulate sequences along the sampled remaster trees
 rule mutate_sequences:
@@ -312,8 +384,8 @@ rule mutate_sequences:
         script = "sequence_mutation.py",
         utils = "sequence_mutation_utils.py",
         config = f"{base_configs_dir}/config_sequence_mutation.toml",
-        tree_file = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.sampled.trees",
-        traj_file = f"{data_dir}/remaster_trees/logs/{remaster_output_name}.traj",
+        tree_file = f"{data_dir}/sampled_trees/tree_{{tree_id}}/sampled.trees",
+        times_file = f"{data_dir}/sampled_trees/tree_{{tree_id}}/sampling_times.csv",
         root_sequence_file = sequence_mutation_root_sequence_file
     output:
         seq_info = f"{data_dir}/simulated_sequences/tree_{{tree_id}}/sequences_info.txt",
@@ -334,8 +406,9 @@ rule mutate_sequences:
             -c {input.config} \
             --output-dir {params.output_dir} \
             --tree-file {input.tree_file} \
-            --trajectory-file {input.traj_file} \
+            --sampling-times-csv {input.times_file} \
             --tree-id {wildcards.tree_id} \
+            --tree-index 0 \
             --root-sequence-file {input.root_sequence_file} \
             --process-length {params.process_length} \
             --sequencing-delay {params.sequencing_delay}
@@ -453,7 +526,8 @@ rule make_beast_configs:
         summaries_episewer = f"{data_dir}/wastewater/tree_{{tree_id}}/episewer_summary.csv",
         #summaries_true_values = f"{data_dir}/wastewater/tree_{{tree_id}}/true_values_summary.csv",
         summaries_true_values = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_true_values_sections.csv",
-        summaries_base = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_base_sections.csv"
+        summaries_base = f"{data_dir}/remaster_trees/logs/tree_{{tree_id}}_base_sections.csv",
+        sampling_proportions = f"{data_dir}/sampled_trees/tree_{{tree_id}}/sampling_proportion_sections.csv"
     output:
         configs = expand(f"{data_dir}/configs/tree_{{{{tree_id}}}}/config_beast_xml_{{config_type}}.toml", config_type=CONFIG_TYPES)
         # config_base = "configs/{tree_id}/config_beast_xml_base.toml",
@@ -468,7 +542,14 @@ rule make_beast_configs:
         name_true_values = "config_beast_xml_true_values.toml",
 
         variable = "R",
-        delta = 73
+        delta = 73,
+        # What BEAST is told about the sampling proportion. 'estimated': only the section
+        # boundaries are taken from the measured csv and BEAST infers every section's
+        # proportion with the zero-excluding uniform prior, as in reality the value is
+        # unknown; the measured values are kept for evaluating and plotting the results.
+        # 'fixed' would hand them to BEAST as they are. Either way the interval before the
+        # sampling window is fixed to 0, where nothing was sampled.
+        sampling_mode = "estimated"
     group: "non_ww_priors_and_ww_corr"
     threads: 1
     resources:
@@ -484,6 +565,8 @@ rule make_beast_configs:
             --sections sections \
             --become-uninfectious-rate {params.delta} \
             --config {input.config} \
+            --sampling-csv {input.sampling_proportions} \
+            --sampling-mode {params.sampling_mode} \
             --reverse-sections
 
         uv run {input.script} \
@@ -494,6 +577,8 @@ rule make_beast_configs:
             --sections sections \
             --become-uninfectious-rate {params.delta} \
             --config {input.config} \
+            --sampling-csv {input.sampling_proportions} \
+            --sampling-mode {params.sampling_mode} \
             --reverse-sections
 
         uv run {input.script} \
@@ -504,6 +589,8 @@ rule make_beast_configs:
             --sections whole_period \
             --become-uninfectious-rate {params.delta} \
             --config {input.config} \
+            --sampling-csv {input.sampling_proportions} \
+            --sampling-mode {params.sampling_mode} \
             --reverse-sections
 
         uv run {input.script} \
@@ -514,6 +601,8 @@ rule make_beast_configs:
             --sections sections \
             --become-uninfectious-rate {params.delta} \
             --config {input.config} \
+            --sampling-csv {input.sampling_proportions} \
+            --sampling-mode {params.sampling_mode} \
             --reverse-sections
         """
 
@@ -577,7 +666,7 @@ rule make_beast_xml:
         script = "make_beast_xml.py",
         sequences = f"{data_dir}/simulated_sequences/tree_{{tree_id}}/sequences.fasta",
         configs = f"{data_dir}/configs/tree_{{tree_id}}/config_beast_xml_{{config_type}}.toml",
-        template = "templates/beast_xmls/template_uniform_st_prior_with_less_loggers.xml"
+        template = "templates/beast_xmls/template_sp_skyline.xml"
         # config_base = "configs/config_beast_xml_template.toml",
         # config_sections = "configs/{tree_id}/config_beast_xml_sections.toml",
         # config_whole = "configs/{tree_id}/config_beast_xml_whole_period.toml"
@@ -770,7 +859,6 @@ rule compare_beast_logs:
         estimate = "median",
         reference = "true_values",
         truth = " ".join([
-            f"samplingProportion={real_sampling_proportion}",
             f"clockRate={real_clock_rate}",
             f"originBDMMPrime={simulation_length}"
         ]),

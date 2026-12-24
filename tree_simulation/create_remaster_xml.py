@@ -102,6 +102,10 @@ def load_config(config_path: Path) -> dict:
         "max_pop": config.get("max_pop"),
         "min_tips": config.get("min_tips"),
         "max_tips": config.get("max_tips"),
+        # which counter min_tips / max_tips constrain. "sampled" are the tips of ReMASTER's
+        # own sampled tree; with the weekly tip sampling nothing is sampled inside ReMASTER,
+        # so the condition has to be put on "removed", the tips of the full tree.
+        "size_population": str(config.get("size_population", "sampled")),
         "beast_cmd": str(config.get("beast_cmd", "beast")),
         "seed": config.get("seed"),
     }
@@ -130,8 +134,11 @@ def validate_config(cfg: dict):
         errors.append("'max_pop' must be >= 1.")
     if cfg["min_tips"] is not None and cfg["min_tips"] < 1:
         errors.append("'min_tips' must be >= 1.")
-    if cfg["max_tips"] is not None and cfg["max_tips"] < cfg["min_tips"]:
+    if cfg["max_tips"] is not None and cfg["min_tips"] is not None and cfg["max_tips"] < cfg["min_tips"]:
         errors.append("'max_tips' must be >= 'min_tips'.")
+    if cfg["size_population"] not in ["sampled", "removed", "extant", "I"]:
+        errors.append("'size_population' must be one of 'sampled', 'removed', 'extant', 'I'. "
+                      f"You provided '{cfg['size_population']}'.")
 
     for ct_key in ["change_times_birth", "change_times_death", "change_times_sampling"]:
         cts = cfg[ct_key]
@@ -184,11 +191,19 @@ def main():
     # Generate XML file
     xml_file_path = output_dir / f"{cfg['output_name']}.xml"
     
+    size_pop = cfg["size_population"]
+    # With a sampling rate of 0 the tips come from the weekly draw on the full tree, so
+    # ReMASTER's sampled-tree logger has nothing to write.
+    log_sampled_tree = any(r > 0 for r in cfg["sampling_rate"])
+    if not log_sampled_tree and size_pop == "sampled":
+        sys.exit("Validation Error: with a sampling rate of 0 nothing is ever sampled, so "
+                 "min_tips / max_tips cannot constrain 'sampled'. Set size_population = "
+                 "\"removed\" (the tips of the full tree).")
     must_have = "extant>=1"
     if cfg["min_tips"] is not None:
-        must_have += f" &amp;&amp; sampled>={cfg['min_tips']}"
+        must_have += f" &amp;&amp; {size_pop}>={cfg['min_tips']}"
     if cfg["max_tips"] is not None:
-        must_have += f" &amp;&amp; sampled&lt;={cfg['max_tips']}"
+        must_have += f" &amp;&amp; {size_pop}&lt;={cfg['max_tips']}"
     
     if cfg["type"] == "birth_death":
         write_single_tree_for_wastewater_xml(
@@ -207,6 +222,7 @@ def main():
             init_pop=cfg["init_pop"],
             ends_when=f"I>={cfg['max_pop']}" if cfg["max_pop"] is not None else None,
             must_have=must_have,
+            log_sampled_tree=log_sampled_tree,
         )
     elif cfg["type"] == "sir":
         write_sir_tree_for_wastewater_xml(
@@ -226,6 +242,7 @@ def main():
                     init_pop=cfg["init_pop"],
                     ends_when=f"I>={cfg['max_pop']}" if cfg["max_pop"] is not None else None,
                     must_have=must_have,
+                    log_sampled_tree=log_sampled_tree,
                 )
 
 

@@ -62,8 +62,28 @@ sigma   = 1.25     # or just: sigma = 0.3
 initial = 1
 
 [sampling]
+# Sampling proportion. With the weekly tip sampling it changes over time, so this table is
+# normally overwritten by make_beast_config.py --sampling-csv. The proportion is not known in
+# reality, so only the interval boundaries come from the measured csv: BEAST estimates every
+# section's proportion with BDMM-Prime's zero-excluding UNIFORM prior, the same prior as in
+# templates/beast_xmls/template_uniform_sp_prior.xml, only over a vector instead of a single
+# value. The keys written there:
+#   estimate            true: the skyline is inferred; false: it is fixed to `values`
+#   dimension           number of estimated intervals, when `values` is not given
+#   values              one proportion per interval, index 0 = the MOST RECENT interval (ages),
+#                       the same order as [re_prior]. Only used with estimate = false.
+#   zero_before_window  true: one more, oldest interval fixed to 0 for the time before the
+#                       sampling window (feast's Concatenate glues it to the estimated vector)
+#   change_times        ages (years back from the most recent sample), one fewer than the total
+#                       number of intervals, strictly increasing
+#   initial             MCMC starting value(s) of the estimated intervals; a starting point,
+#                       not a prior
+# The values below are the fallback for a constant sampling proportion: one estimated value
+# with the same uniform prior, as before.
+estimate = true
 initial = 0.1
-# LogNormal prior on the sampling proportion (M on log scale, S = SD on log scale)
+# Only read by the older templates that have a {{SAMPLING_PRIOR_M}} placeholder, i.e. by
+# template_lognormal_sp_prior.xml. The templates this workflow uses ignore them.
 prior_m = 0.1
 prior_s = 1.25
 

@@ -198,7 +198,8 @@ def create_loggers(basefile_name: str,
                    tree_id: str,
                    samp_name: str="sampled",
                    removed_name: str="removed",
-                   indent: int=0) -> str:
+                   indent: int=0,
+                   log_sampled_tree: bool=True) -> str:
     """
     Build the three standard <logger> elements used to write simulation
     output to disk: a trajectory logger, a "full tree" logger pruned to
@@ -235,6 +236,10 @@ def create_loggers(basefile_name: str,
     logger_sampled_tree += f'{indent_n_tabs(indent+1)}<log spec="TypedTreeLogger"> <tree spec="PrunedTree" samplePops="{samp_name}" simulatedTree="@{tree_id}"/> </log>\n'
     logger_sampled_tree += f'{indent_n_tabs(indent)}</logger>'
     
+    if not log_sampled_tree:
+        # Nothing is sampled inside ReMASTER (the tips are drawn from the full tree
+        # afterwards), so the sampled-tree logger would write an empty tree.
+        return logger_trajectory + "\n" + logger_full_tree
     return logger_trajectory + "\n" + logger_full_tree + "\n" + logger_sampled_tree
 
 # Write full XML file
@@ -333,7 +338,8 @@ def write_single_tree_for_wastewater_xml(file_path: str,
                                          traj_type: str="StochasticTrajectory",
                                          init_pop: int=1,
                                          ends_when: str | None=None,
-                                         must_have: str | None="sampled>=1"
+                                         must_have: str | None="sampled>=1",
+                                         log_sampled_tree: bool=True
                                          ) -> None:
     """
     Build a complete, ready-to-run ReMaster BEAST2 XML file for simulating
@@ -414,7 +420,8 @@ def write_single_tree_for_wastewater_xml(file_path: str,
                                                          ends_when=ends_when, 
                                                          must_have=must_have, 
                                                          indent=3), indent=2) + "\n")
-        f.write(create_loggers(loggers_base, "trajectory", "tree", "sampled", "removed", indent=2) + "\n")
+        f.write(create_loggers(loggers_base, "trajectory", "tree", "sampled", "removed", indent=2,
+                               log_sampled_tree=log_sampled_tree) + "\n")
         f.write('\t</run>\n')
         f.write('</beast>\n')
         
@@ -434,7 +441,8 @@ def write_sir_tree_for_wastewater_xml(file_path: str,
                                          traj_type: str="StochasticTrajectory",
                                          init_pop: int=1,
                                          ends_when: str | None=None,
-                                         must_have: str | None="sampled>=1"
+                                         must_have: str | None="sampled>=1",
+                                         log_sampled_tree: bool=True
                                          ) -> None:
     """
     Build a complete, ready-to-run ReMaster BEAST2 XML file for simulating
@@ -509,7 +517,8 @@ def write_sir_tree_for_wastewater_xml(file_path: str,
                                                          ends_when=ends_when, 
                                                          must_have=must_have, 
                                                          indent=3), indent=2) + "\n")
-        f.write(create_loggers(loggers_base, "trajectory", "tree", "sampled", "removed", indent=2) + "\n")
+        f.write(create_loggers(loggers_base, "trajectory", "tree", "sampled", "removed", indent=2,
+                               log_sampled_tree=log_sampled_tree) + "\n")
         f.write('\t</run>\n')
         f.write('</beast>\n')
 

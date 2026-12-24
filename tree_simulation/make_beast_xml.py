@@ -217,6 +217,151 @@ def parse_re_prior(cfg, model):
     return intervals, change_times
 
 
+def parse_sampling(cfg):
+    """Read the [sampling] table and describe the sampling-proportion skyline.
+
+    The sampling proportion is not known in reality, so it is ESTIMATED, with BDMM-Prime's
+    zero-excluding uniform prior on every interval - the same prior as in
+    templates/beast_xmls/template_uniform_sp_prior.xml, only over a vector instead of a single
+    value. The proportions measured from the simulation are for evaluating and plotting the
+    results, not for the inference.
+
+    Keys (all optional, so an old config keeps working):
+      estimate            true (default): the skyline is inferred, with a uniform prior.
+                          false: it is fixed to `values` (nothing about sampling is inferred).
+      dimension           number of estimated intervals, when `values` is not given (default 1).
+      values              one sampling proportion per interval, index 0 = the MOST RECENT
+                          interval (ages), as in [re_prior]. Only used with estimate = false.
+      zero_before_window  true: one more interval, the oldest one, fixed to 0, for the time
+                          before the sampling window where nothing could be sampled. While the
+                          rest is estimated this needs feast's Concatenate, which glues the
+                          estimated vector and that fixed 0 together.
+      change_times        ages (years back from the most recent sample) of the interval
+                          boundaries, strictly increasing: one fewer than the TOTAL number of
+                          intervals, the fixed one included.
+      initial             MCMC starting value(s) of the estimated intervals (default: 0.1).
+                          A starting point, not a prior.
+    """
+    samp = cfg.get("sampling", {})
+    estimate = bool(samp.get("estimate", True))
+    zero_before_window = bool(samp.get("zero_before_window", False))
+
+    values = samp.get("values")
+    if values is not None:
+        values = ([float(v) for v in values] if isinstance(values, (list, tuple))
+                  else [float(values)])
+        if any(not 0 <= v <= 1 for v in values):
+            sys.exit(f"ERROR: [sampling] values must lie in [0, 1]: {values}")
+    if not estimate:
+        if values is None:
+            # an old config without `values`: fall back to the single `initial` proportion
+            values = [float(samp.get("initial", 0.1))]
+        if all(v == 0 for v in values):
+            sys.exit("ERROR: [sampling] every value is 0, so no tip could have been sampled")
+
+    # how many intervals are estimated, and how many there are in total
+    if estimate:
+        n_est = int(samp.get("dimension", len(values) if values else 1))
+        if n_est < 1:
+            sys.exit("ERROR: [sampling] there must be at least one sampling interval")
+        n_total = n_est + (1 if zero_before_window else 0)
+    else:
+        if zero_before_window and values[-1] != 0:
+            values = values + [0.0]
+        n_est = n_total = len(values)
+
+    change_times = [float(t) for t in samp.get("change_times", [])]
+    if len(change_times) != n_total - 1:
+        sys.exit(f"ERROR: {n_total} sampling interval(s) need {n_total - 1} [sampling] "
+                 f"change_times, got {len(change_times)}")
+    if any(t <= 0 for t in change_times) or any(b <= a for a, b in zip(change_times, change_times[1:])):
+        sys.exit("ERROR: [sampling] change_times must be positive and strictly increasing")
+
+    init = samp.get("initial", 0.1)
+    initial = ([float(x) for x in init] if isinstance(init, (list, tuple))
+               else [float(init)] * n_est)
+    if len(initial) != n_est:
+        sys.exit(f"ERROR: [sampling] initial needs 1 or {n_est} value(s), got {len(initial)}")
+    if estimate and any(not 0 < v <= 1 for v in initial):
+        sys.exit(f"ERROR: [sampling] initial values must lie in (0, 1]: {initial}")
+
+    return {"estimate": estimate, "values": values, "change_times": change_times,
+            "initial": initial, "zero_before_window": zero_before_window,
+            "n_est": n_est, "n": n_total}
+
+
+def build_sampling_blocks(samp, indent_block=24, indent_prior=16):
+    """The four XML blocks of the sampling proportion: the state node, the
+    <samplingProportion> element, the prior(s) and the operator.
+
+    They go together: when the skyline is fixed there is no state node, no prior and no
+    operator, and the values sit inside the <samplingProportion> element itself.
+    """
+    pad = " " * (indent_block + 4)
+    change_times = samp["change_times"]
+    times_block = ""
+    if change_times:
+        times_block = (
+            f'\n{pad}<parameter id="samplingProportionChangeTimesEpi.t:sequences" '
+            f'spec="parameter.RealParameter" dimension="{len(change_times)}" estimate="false" '
+            f'lower="0.0" name="changeTimes">' + " ".join(fmt(t) for t in change_times)
+            + "</parameter>")
+
+    common = ('id="samplingProportionSPEpi.t:sequences" '
+              'spec="bdmmprime.parameterization.SkylineVectorParameter" '
+              'processLength="@processLengthBDMMPrime.t:sequences" timesAreAges="true" '
+              'typeSet="@typeSetBDMMPrime.t:sequences"')
+
+    if not samp["estimate"]:
+        values = (f'\n{pad}<parameter id="samplingProportionEpi.t:sequences" '
+                  f'spec="parameter.RealParameter" dimension="{samp["n"]}" estimate="false" '
+                  f'lower="0.0" name="skylineValues" upper="1.0">'
+                  + " ".join(fmt(v) for v in samp["values"]) + "</parameter>")
+        block = (f'<samplingProportion {common}>{values}{times_block}\n'
+                 + " " * indent_block + "</samplingProportion>")
+        return {"state": "", "block": block, "priors": "", "operators": ""}
+
+    state = (f'<parameter id="samplingProportionEpi.t:sequences" spec="parameter.RealParameter" '
+             f'dimension="{samp["n_est"]}" lower="0.0" name="stateNode" upper="1.0">'
+             + " ".join(fmt(v) for v in samp["initial"]) + "</parameter>")
+
+    if samp["zero_before_window"]:
+        # the estimated intervals followed by one fixed 0: nothing was sampled before the
+        # window, and BDMM-Prime takes any Function as its skyline values
+        values = (f'\n{pad}<skylineValues id="samplingProportionValuesEpi.t:sequences" '
+                  f'spec="feast.function.Concatenate">\n'
+                  f'{pad}    <arg idref="samplingProportionEpi.t:sequences"/>\n'
+                  f'{pad}    <arg id="samplingProportionBeforeWindowEpi.t:sequences" '
+                  f'spec="parameter.RealParameter" estimate="false" '
+                  f'lower="0.0" upper="1.0">0.0</arg>\n'
+                  f'{pad}</skylineValues>')
+        block = (f'<samplingProportion {common}>{values}{times_block}\n'
+                 + " " * indent_block + "</samplingProportion>")
+    elif times_block:
+        block = (f'<samplingProportion {common} '
+                 f'skylineValues="@samplingProportionEpi.t:sequences">{times_block}\n'
+                 + " " * indent_block + "</samplingProportion>")
+    else:
+        block = f'<samplingProportion {common} skylineValues="@samplingProportionEpi.t:sequences"/>'
+
+    pad = " " * indent_prior
+    # BDMM-Prime's own zero-excluding uniform prior: nothing is assumed about the sampling
+    # proportion. It covers the whole estimated vector, so every interval gets the same
+    # uniform prior as the single value in template_uniform_sp_prior.xml.
+    priors = (f'<distribution id="samplingProportionEpiPrior.t:sequences" '
+              f'spec="bdmmprime.util.priors.ZeroExcludingPrior" '
+              f'x="@samplingProportionEpi.t:sequences">\n'
+              f'{pad}    <Uniform id="Uniform.19" name="distr"/>\n'
+              f'{pad}</distribution>')
+
+    # A ScaleOperator on a vector scales one randomly picked element per proposal, so the weight
+    # is per dimension: with one proportion this is the old weight of 3.
+    operators = ('<operator id="samplingProportionEpiScaler.t:sequences" spec="ScaleOperator" '
+                 f'parameter="@samplingProportionEpi.t:sequences" '
+                 f'weight="{fmt(3.0 * samp["n_est"])}"/>')
+    return {"state": state, "block": block, "priors": priors, "operators": operators}
+
+
 def build_re_priors(intervals, indent=16):
     """One <prior> per Re interval, each picking its element of ReEpi with feast's Slice."""
     pad = " " * indent
@@ -299,8 +444,10 @@ def main():
     validate_records(records)
     dates = tip_dates(records, cfg)
 
-    # ---- Re skyline
+    # ---- Re skyline and sampling proportion skyline
     intervals, change_times = parse_re_prior(cfg, model)
+    sampling = parse_sampling(cfg)
+    sampling_blocks = build_sampling_blocks(sampling)
     n_int = len(intervals)
     re_upper = float(model.get("re_upper", 10.0))
     re_init = [iv["initial"] for iv in intervals]
@@ -345,9 +492,14 @@ def main():
             + " ".join(fmt(t) for t in change_times) + "</parameter>"),
         "RE_PRIORS": build_re_priors(intervals),
         "BECOME_UNINFECTIOUS_RATE": fmt(model["become_uninfectious_rate"]),
-        "SAMPLING_PROPORTION_INITIAL": fmt(samp.get("initial", 0.1)),
+        # the old, single-value placeholders, for the templates that still use them
+        "SAMPLING_PROPORTION_INITIAL": " ".join(fmt(v) for v in sampling["initial"]),
         "SAMPLING_PRIOR_M": fmt(samp.get("prior_m", 1.0)),
         "SAMPLING_PRIOR_S": fmt(samp.get("prior_s", 1.25)),
+        "SAMPLING_PROPORTION_STATE_BLOCK": sampling_blocks["state"],
+        "SAMPLING_PROPORTION_BLOCK": sampling_blocks["block"],
+        "SAMPLING_PROPORTION_PRIORS": sampling_blocks["priors"],
+        "SAMPLING_PROPORTION_OPERATORS": sampling_blocks["operators"],
         "KAPPA": fmt(subst.get("kappa", 3.77)),
         "GAMMA_SHAPE": fmt(subst.get("gamma_shape", 0.5)),
         "GAMMA_CATEGORIES": int(subst.get("gamma_categories", 6)),
@@ -357,11 +509,22 @@ def main():
     xml = Path(template).read_text(encoding="utf-8")
     if not change_times:  # constant Re: no changeTimes element (same as becomeUninfectiousRate)
         xml = re.sub(r"^[ \t]*\{\{RE_CHANGE_TIMES_BLOCK\}\}[ \t]*\n", "", xml, flags=re.M)
+    # a fixed sampling proportion has no state node, no prior and no operator: drop those lines
+    for key in ("SAMPLING_PROPORTION_STATE_BLOCK", "SAMPLING_PROPORTION_PRIORS",
+                "SAMPLING_PROPORTION_OPERATORS"):
+        if not values[key]:
+            xml = re.sub(rf"^[ \t]*\{{\{{{key}\}}\}}[ \t]*\n", "", xml, flags=re.M)
     wanted = set(re.findall(r"\{\{(\w+)\}\}", xml))
     missing = wanted - set(values)
     if missing:
         sys.exit(f"ERROR: template has placeholders the script does not know: {sorted(missing)}")
-    unused = set(values) - wanted - {"RE_CHANGE_TIMES_BLOCK"}
+    unused = set(values) - wanted - {
+        "RE_CHANGE_TIMES_BLOCK",
+        # one of the two ways of writing the sampling proportion is always unused
+        "SAMPLING_PROPORTION_INITIAL", "SAMPLING_PRIOR_M", "SAMPLING_PRIOR_S",
+        "SAMPLING_PROPORTION_STATE_BLOCK", "SAMPLING_PROPORTION_BLOCK",
+        "SAMPLING_PROPORTION_PRIORS", "SAMPLING_PROPORTION_OPERATORS",
+    }
     if unused:
         print(f"WARNING: values not used by the template: {sorted(unused)}", file=sys.stderr)
     for key in wanted:
@@ -380,6 +543,17 @@ def main():
         print(f"  Re skyline: {n_int} intervals, change times (ages) = {change_times}")
     for i, iv in enumerate(intervals, start=1):
         print(f"    interval {i} (index {i - 1}): {describe(iv)}, initial={iv['initial']}")
+    how = "fixed" if not sampling["estimate"] else "estimated, uniform prior"
+    if sampling["n"] == 1:
+        print(f"  sampling  : constant sampling proportion, {how}")
+    else:
+        zero = " (the oldest one fixed to 0)" if sampling["zero_before_window"] else ""
+        print(f"  sampling  : {sampling['n']} intervals{zero}, {how}, change times (ages) = "
+              f"{sampling['change_times']}")
+    if not sampling["estimate"]:
+        print(f"    values (index 0 = most recent): {sampling['values']}")
+    else:
+        print(f"    initial: {sampling['initial']}")
 
 
 if __name__ == "__main__":
